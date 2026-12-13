@@ -1,0 +1,11 @@
+Date,Region,Category,Product,Units,UnitPrice,Revenue
+2026-01-05,North America,AI Software,AgentOS Pro,12,250.00,3000.00
+2026-01-12,Europe,AI Software,Workflow Studio,8,300.00,2400.00
+2026-01-19,North America,Cloud Compute,GPU Pod A10,5,600.00,3000.00
+2026-02-02,Asia Pacific,Data Tools,Vector Indexer,10,180.00,1800.00
+2026-02-11,Europe,Cloud Compute,GPU Pod A10,4,600.00,2400.00
+2026-02-18,North America,AI Software,AgentOS Pro,14,250.00,3500.00
+2026-03-04,Asia Pacific,AI Software,Workflow Studio,6,300.00,1800.00
+2026-03-14,North America,Data Tools,Data Connector,15,120.00,1800.00
+2026-03-22,Europe,Data Tools,Vector Indexer,5,180.00,900.00
+2026-03-29,North America,Cloud Compute,GPU Pod H100,2,1200.00,2400.00

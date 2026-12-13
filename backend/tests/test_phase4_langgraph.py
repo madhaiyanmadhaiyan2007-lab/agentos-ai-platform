@@ -1,0 +1,391 @@
+"""Phase 4 unit and integration tests for LangGraph workflow, 5 agents, HITL, and live mode."""
+
+import asyncio
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agents.analysis import run_analysis_agent
+from agents.executor import run_executor_agent
+from agents.planner import run_planner_agent
+from agents.research import run_research_agent
+from agents.verifier import run_verifier_agent
+from config import get_settings
+from database.session import configure_database, init_db
+from main import app
+from services.gemini_client import (
+    GeminiAuthError,
+    GeminiError,
+    TokenUsage,
+    _sanitize_error_message,
+)
+from tests.auth_helper import authenticate_test_client
+from workflows.agentos_graph import build_agentos_graph
+from workflows.state import (
+    AgentState,
+    AnalysisOutput,
+    ExecutorOutput,
+    PlannerPlan,
+    ReportSection,
+    ResearchOutput,
+    VerifierOutput,
+)
+
+
+@pytest.fixture()
+def live_isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """TestClient configured in live mode with a temporary SQLite database and fake key."""
+    db_file = tmp_path / "test_phase4.db"
+    upload_dir = tmp_path / "uploads"
+    output_dir = tmp_path / "outputs"
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+    monkeypatch.setenv("UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setenv("OUTPUT_DIR", str(output_dir))
+    monkeypatch.setenv("DEMO_MODE", "false")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key-value-12345")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "")
+    monkeypatch.setenv("MAX_WORKFLOW_RETRIES", "1")
+    monkeypatch.setenv("MCP_ENABLED", "false")
+    get_settings.cache_clear()
+
+    configure_database(f"sqlite:///{db_file.as_posix()}")
+    init_db()
+
+    try:
+        with TestClient(app) as client:
+            authenticate_test_client(client)
+            yield client
+    finally:
+        get_settings.cache_clear()
+
+
+def _wait_for_status(client: TestClient, task_id: str, targets: set[str], timeout: float = 5.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        res = client.get(f"/api/tasks/{task_id}")
+        assert res.status_code == 200
+        data = res.json()
+        if data["status"] in targets:
+            return data
+        time.sleep(0.05)
+    raise AssertionError(f"Task {task_id} did not reach {targets} within {timeout}s")
+
+
+def test_secret_sanitization_never_exposes_key() -> None:
+    secret = "AIzaSyExampleSecretValue999"
+    cleaned = _sanitize_error_message(f"Auth failed with key {secret}", secret)
+    assert secret not in cleaned
+    assert "[REDACTED]" in cleaned
+
+
+def test_individual_agents_and_conditional_routing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify all 5 agents and conditional skipping for simple vs complex tasks."""
+    calls: list[str] = []
+
+    async def fake_generate_structured(*, schema_cls, user_prompt, **kwargs):
+        calls.append(schema_cls.__name__)
+        usage = TokenUsage(prompt_tokens=20, candidates_tokens=15, total_tokens=35)
+        if schema_cls is PlannerPlan:
+            is_simple = "SIMPLE_DIRECT" in user_prompt
+            return (
+                PlannerPlan(
+                    category="Report Generation",
+                    complexity="simple" if is_simple else "complex",
+                    objective_summary="Structured test objective",
+                    steps=["Understand prompt", "Generate output", "Verify output"],
+                    selected_agents=(
+                        ["planner", "executor", "verifier"]
+                        if is_simple
+                        else ["planner", "research", "analysis", "executor", "verifier"]
+                    ),
+                    requires_human_approval=False,
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        if schema_cls is ResearchOutput:
+            return (
+                ResearchOutput(
+                    supplied_context_facts=["User asked for complex workflow"],
+                    model_knowledge_notes=["Multi-agent systems separate roles"],
+                    key_themes=["Modularity"],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        if schema_cls is AnalysisOutput:
+            return (
+                AnalysisOutput(
+                    patterns=["Clear routing boundary"],
+                    key_insights=["Conditional execution reduces latency"],
+                    conclusions=["Pipeline validated"],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        if schema_cls is ExecutorOutput:
+            return (
+                ExecutorOutput(
+                    title="Verified Execution Report",
+                    summary="Structured summary generated by Executor Agent.",
+                    sections=[ReportSection(heading="Overview", content="Structured content body.")],
+                    recommendations=["Keep bounded retries enabled."],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        return (
+            VerifierOutput(
+                passed=True,
+                completeness_score=94,
+                verification_limitations=["No live web tool in Phase 4"],
+                summary="Complete and consistent output.",
+            ),
+            usage,
+            "gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr("services.gemini_client.gemini_service.generate_structured", fake_generate_structured)
+
+    # 1. Test simple routing (skips research & analysis)
+    calls.clear()
+    simple_state: AgentState = {
+        "task_id": "t-simple",
+        "instruction": "SIMPLE_DIRECT draft a 3-bullet summary",
+        "requested_category": "Report Generation",
+        "human_approval_required": False,
+        "revision_count": 0,
+        "max_revisions": 1,
+        "needs_revision": False,
+        "model_calls": 0,
+        "max_model_calls": 10,
+        "prompt_tokens": 0,
+        "candidates_tokens": 0,
+        "total_tokens": 0,
+    }
+    graph = build_agentos_graph()
+    res_simple = asyncio.run(graph.ainvoke(simple_state))
+    assert res_simple["skipped_agents"] == ["research", "analysis"]
+    assert calls == ["PlannerPlan", "ExecutorOutput", "VerifierOutput"]
+    assert res_simple["model_calls"] == 3
+
+    # 2. Test complex routing (uses all 5 agents)
+    calls.clear()
+    complex_state: AgentState = {
+        **simple_state,
+        "task_id": "t-complex",
+        "instruction": "Deep multi-agent evaluation",
+    }
+    res_complex = asyncio.run(graph.ainvoke(complex_state))
+    assert res_complex["skipped_agents"] == []
+    assert calls == [
+        "PlannerPlan",
+        "ResearchOutput",
+        "AnalysisOutput",
+        "ExecutorOutput",
+        "VerifierOutput",
+    ]
+    assert res_complex["model_calls"] == 5
+
+    # 3. Direct invocation sanity check for each agent function
+    p_out, _, _ = asyncio.run(run_planner_agent(complex_state))
+    r_out, _, _, _ = asyncio.run(run_research_agent(complex_state))
+    a_out, _, _, _, _ = asyncio.run(run_analysis_agent(complex_state))
+    e_out, _, _, _ = asyncio.run(run_executor_agent(complex_state))
+    v_out, _, _ = asyncio.run(run_verifier_agent({**complex_state, "draft_output": e_out.model_dump()}))
+    assert p_out.complexity == "complex"
+    assert r_out.key_themes == ["Modularity"]
+    assert a_out.conclusions == ["Pipeline validated"]
+    assert e_out.title == "Verified Execution Report"
+    assert v_out.passed is True
+
+
+def test_verifier_bounded_revision_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Verifier Agent triggers bounded revision back to Executor and stops at max_revisions."""
+    verifier_calls = 0
+    executor_calls = 0
+
+    async def fake_generate(*, schema_cls, **kwargs):
+        nonlocal verifier_calls, executor_calls
+        usage = TokenUsage(prompt_tokens=10, candidates_tokens=10, total_tokens=20)
+        if schema_cls is PlannerPlan:
+            return (
+                PlannerPlan(
+                    category="Report Generation",
+                    complexity="simple",
+                    objective_summary="Revision test",
+                    steps=["Plan", "Draft", "Verify"],
+                    selected_agents=["planner", "executor", "verifier"],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        if schema_cls is ExecutorOutput:
+            executor_calls += 1
+            return (
+                ExecutorOutput(
+                    title=f"Draft v{executor_calls}",
+                    summary="Executive summary meeting minimum length.",
+                    sections=[ReportSection(heading="Body", content=f"Revision {executor_calls}")],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        verifier_calls += 1
+        return (
+            VerifierOutput(
+                passed=(verifier_calls >= 2),
+                completeness_score=65 if verifier_calls == 1 else 92,
+                issues=["Needs concrete detail"] if verifier_calls == 1 else [],
+                revision_instructions="Add specific detail" if verifier_calls == 1 else "",
+                summary="Revised cleanly" if verifier_calls >= 2 else "Needs revision",
+            ),
+            usage,
+            "gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr("services.gemini_client.gemini_service.generate_structured", fake_generate)
+    graph = build_agentos_graph()
+    result = asyncio.run(
+        graph.ainvoke(
+            {
+                "task_id": "t-rev",
+                "instruction": "Write an executive memo",
+                "requested_category": "Report Generation",
+                "human_approval_required": False,
+                "revision_count": 0,
+                "max_revisions": 1,
+                "needs_revision": False,
+                "model_calls": 0,
+                "max_model_calls": 10,
+                "prompt_tokens": 0,
+                "candidates_tokens": 0,
+                "total_tokens": 0,
+            }
+        )
+    )
+    assert executor_calls == 2
+    assert verifier_calls == 2
+    assert result["revision_count"] == 1
+    assert result["verification_result"]["passed"] is True
+
+
+def test_live_api_persistence_sse_hitl_and_failure_honesty(
+    live_isolated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test LiveLangGraphExecutor via REST + SSE, HITL approval, error honesty, and DB separation."""
+
+    async def fake_live_calls(*, schema_cls, user_prompt, **kwargs):
+        usage = TokenUsage(prompt_tokens=30, candidates_tokens=20, total_tokens=50)
+        if "FAIL_GEMINI" in user_prompt:
+            raise GeminiAuthError("Invalid Gemini API key (401)")
+        if schema_cls is PlannerPlan:
+            needs_approval = "NEEDS_APPROVAL" in user_prompt
+            return (
+                PlannerPlan(
+                    category="Project Planning",
+                    complexity="simple",
+                    objective_summary="Plan rollout",
+                    steps=["Plan", "Execute", "Verify"],
+                    selected_agents=["planner", "executor", "verifier"],
+                    requires_human_approval=needs_approval,
+                    approval_reason="External action requested" if needs_approval else "",
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        if schema_cls is ExecutorOutput:
+            return (
+                ExecutorOutput(
+                    title="Live AI Rollout Plan",
+                    summary="Generated via mocked Gemini inside LangGraph live executor.",
+                    sections=[ReportSection(heading="Phase 1", content="Deploy safely.")],
+                    recommendations=["Enable monitoring"],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        return (
+            VerifierOutput(
+                passed=True,
+                completeness_score=96,
+                verification_limitations=["Mocked unit test verification"],
+                summary="Verified live plan",
+            ),
+            usage,
+            "gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr("services.gemini_client.gemini_service.generate_structured", fake_live_calls)
+
+    # 1. Health reports live mode
+    health = live_isolated_client.get("/api/health").json()
+    assert health["mode"] == "live"
+    assert health["gemini_configured"] is True
+    assert health["langgraph_enabled"] is True
+
+    # 2. Create live task with HITL checkpoint
+    res = live_isolated_client.post(
+        "/api/tasks",
+        json={
+            "instruction": "NEEDS_APPROVAL publish rollout plan",
+            "category": "Project Planning",
+            "human_approval_required": True,
+        },
+    )
+    assert res.status_code == 201
+    task_id = res.json()["id"]
+    assert task_id.startswith("AGT-")
+    assert res.json()["execution_mode"] == "live"
+
+    paused = _wait_for_status(live_isolated_client, task_id, {"awaiting_approval"})
+    assert paused["approval_reason"] == "External action requested"
+
+    approve_res = live_isolated_client.post(
+        f"/api/tasks/{task_id}/approve",
+        json={"approved": True, "note": "Approved by test"},
+    )
+    assert approve_res.status_code == 200
+
+    completed = _wait_for_status(live_isolated_client, task_id, {"completed"})
+    assert completed["model_usage"]["total_tokens"] == 150
+    assert completed["verification_result"]["completeness_score"] == 96
+    skipped_map = {a["agent_id"]: a["status"] for a in completed["agent_executions"]}
+    assert skipped_map["research"] == "skipped"
+    assert skipped_map["analysis"] == "skipped"
+    assert skipped_map["executor"] == "completed"
+    assert len(completed["reports"]) == 1
+    assert completed["reports"][0]["is_demo"] is False
+
+    # 3. Real failure must fail honestly (no silent fallback to demo)
+    fail_res = live_isolated_client.post(
+        "/api/tasks",
+        json={"instruction": "FAIL_GEMINI test error handling", "category": "Research"},
+    )
+    assert fail_res.status_code == 201
+    failed = _wait_for_status(live_isolated_client, fail_res.json()["id"], {"failed"})
+    assert "401" in (failed["error_message"] or "")
+    assert len(failed["reports"]) == 0
+
+    # 4. Explicit demo fallback task runs alongside live tasks cleanly
+    demo_res = live_isolated_client.post(
+        "/api/tasks",
+        json={
+            "instruction": "Explicit demo fallback check",
+            "category": "Research",
+            "execution_mode": "demo",
+        },
+    )
+    assert demo_res.status_code == 201
+    assert demo_res.json()["execution_mode"] == "demo"
+    _wait_for_status(live_isolated_client, demo_res.json()["id"], {"completed"})
+
+    analytics = live_isolated_client.get("/api/analytics").json()
+    assert analytics["live_tasks"] == 2
+    assert analytics["demo_tasks"] == 1
+    assert analytics["total_tasks"] == 3
