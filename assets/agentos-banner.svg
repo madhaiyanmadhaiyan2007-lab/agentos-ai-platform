@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="AgentOS — Autonomous Multi-Agent AI Digital Employee">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060913" />
+      <stop offset="55%" stop-color="#0C1224" />
+      <stop offset="100%" stop-color="#091526" />
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="18%" cy="35%" r="48%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowRight" cx="85%" cy="65%" r="45%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="agentosLogoGrad" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A78BFA" />
+      <stop offset="55%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F8FAFC" />
+      <stop offset="55%" stop-color="#C4B5FD" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1E293B" stroke-width="0.6" stroke-opacity="0.45" />
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="280" rx="18" fill="url(#bgGrad)" />
+  <rect width="1200" height="280" rx="18" fill="url(#grid)" />
+  <rect width="1200" height="280" rx="18" fill="url(#glowLeft)" />
+  <rect width="1200" height="280" rx="18" fill="url(#glowRight)" />
+  <rect x="1" y="1" width="1198" height="278" rx="17" fill="none" stroke="#334155" stroke-opacity="0.65" stroke-width="1.5" />
+
+  <!-- Subtle neural constellation nodes on right -->
+  <g stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1.2">
+    <line x1="920" y1="78" x2="1025" y2="112" />
+    <line x1="1025" y1="112" x2="1115" y2="68" />
+    <line x1="1025" y1="112" x2="975" y2="195" />
+    <line x1="975" y1="195" x2="1095" y2="205" />
+    <line x1="1115" y1="68" x2="1095" y2="205" />
+  </g>
+  <g fill="#38BDF8" fill-opacity="0.55">
+    <circle cx="920" cy="78" r="3.5" />
+    <circle cx="1025" cy="112" r="4.5" fill="#A78BFA" />
+    <circle cx="1115" cy="68" r="3" />
+    <circle cx="975" cy="195" r="3.5" />
+    <circle cx="1095" cy="205" r="4" fill="#10B981" />
+  </g>
+
+  <!-- AgentOS Logo Tile (matching frontend/src/components/common/AgentOSLogo.tsx) -->
+  <g transform="translate(68, 66)">
+    <rect x="0" y="0" width="84" height="84" rx="20" fill="#1E1B4B" fill-opacity="0.72" stroke="#8B5CF6" stroke-opacity="0.5" stroke-width="1.5" />
+    <g transform="translate(15, 15) scale(1.5)">
+      <path d="M18 4L30 29H24.2L21.5 23H14.5L11.8 29H6L18 4Z" fill="none" stroke="url(#agentosLogoGrad)" stroke-width="2.4" stroke-linejoin="round" />
+      <path d="M15.4 19.5H20.6L18 13.5L15.4 19.5Z" fill="url(#agentosLogoGrad)" />
+      <circle cx="18" cy="4.5" r="2" fill="#38BDF8" />
+    </g>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="176" y="106" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif" font-size="48" font-weight="800" letter-spacing="-0.8" fill="url(#titleGrad)">
+    AgentOS
+  </text>
+  <text x="176" y="140" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif" font-size="20" font-weight="500" fill="#CBD5E1">
+    Autonomous Multi-Agent AI Digital Employee Platform
+  </text>
+
+  <!-- Capability Pills -->
+  <g transform="translate(68, 190)" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="600">
+    <rect x="0" y="0" width="168" height="32" rx="16" fill="#1E1B4B" fill-opacity="0.85" stroke="#8B5CF6" stroke-opacity="0.5" />
+    <text x="84" y="21" text-anchor="middle" fill="#DDD6FE">5 LangGraph Agents</text>
+
+    <rect x="182" y="0" width="152" height="32" rx="16" fill="#0F172A" fill-opacity="0.9" stroke="#38BDF8" stroke-opacity="0.45" />
+    <text x="258" y="21" text-anchor="middle" fill="#BAE6FD">MCP (stdio) Tools</text>
+
+    <rect x="348" y="0" width="174" height="32" rx="16" fill="#0F172A" fill-opacity="0.9" stroke="#10B981" stroke-opacity="0.45" />
+    <text x="435" y="21" text-anchor="middle" fill="#A7F3D0">Human-in-the-Loop</text>
+
+    <rect x="536" y="0" width="166" height="32" rx="16" fill="#0F172A" fill-opacity="0.9" stroke="#818CF8" stroke-opacity="0.45" />
+    <text x="619" y="21" text-anchor="middle" fill="#C7D2FE">JWT / OIDC RBAC</text>
+
+    <rect x="716" y="0" width="176" height="32" rx="16" fill="#0F172A" fill-opacity="0.9" stroke="#38BDF8" stroke-opacity="0.45" />
+    <text x="804" y="21" text-anchor="middle" fill="#BAE6FD">Verified PDF &amp; Excel</text>
+  </g>
+</svg>

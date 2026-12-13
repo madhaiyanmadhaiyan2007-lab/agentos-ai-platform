@@ -1,22 +1,53 @@
-# AgentOS — Autonomous Multi-Agent AI Digital Employee
+<div align="center">
 
-**Architecture:** FastAPI · LangGraph · Google Gemini · Model Context Protocol (MCP) · React 18 + TypeScript · SQLite / Redis
+![AgentOS Header Banner](assets/agentos-banner.svg)
 
-AgentOS is a production-hardened autonomous multi-agent AI platform that transforms natural-language objectives and uploaded datasets into structured execution plans, coordinates five specialized LangGraph agents, executes allowlisted tools over official **MCP stdio**, enforces **Human-in-the-Loop (HITL)** approval checkpoints, streams real-time **Server-Sent Events (SSE)** telemetry, and exports verified **PDF** and **Excel (`.xlsx`)** deliverables.
+**Autonomous Multi-Agent AI Orchestration · Model Context Protocol (`MCP`) · Human-in-the-Loop Governance · Deterministic Analytics**
+
+[![AgentOS CI](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-multi-agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-multi-agent-platform/actions/workflows/ci.yml)
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-Orchestration-6D28D9?style=flat-square)
+![Google Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?style=flat-square&logo=google&logoColor=white)
+![MCP stdio](https://img.shields.io/badge/MCP-stdio%20Server-0EA5E9?style=flat-square)
+![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![SQLite & Redis](https://img.shields.io/badge/SQLite%20WAL%20%7C%20Redis-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Docker Ready](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)
+
+> *Note: Because this repository is currently private, the CI status badge renders when signed into GitHub with repository access.*
+
+</div>
 
 ---
 
-## Key Features
+## Overview
 
-- **5-Agent LangGraph Orchestration:** `Planner → Research → Analysis → Executor → Verifier` with conditional routing (skipping unused agents for simple tasks), bounded self-correction loops, and checkpointed verification resume on transient LLM errors.
-- **Official Model Context Protocol (MCP) Integration:** Dedicated `agentos-mcp-server` over `stdio` transport with persistent managed `ClientSession` reuse, strict server/tool allowlists (`MCP_ALLOWED_SERVERS`), and transparent local fallback.
-- **Deterministic Data Analytics & Verified Exports:**
-  - **CSV Analysis:** Pandas & NumPy profiling, aggregations, correlations, trends, and outlier detection.
-  - **Visualizations:** Automated Matplotlib PNG charts + interactive Recharts dashboards.
-  - **Reports:** ReportLab PDFs (with atomic `KeepTogether` chart pagination and `Verified` stamps) and multi-sheet OpenPyXL `.xlsx` workbooks (live formulas, embedded charts, and formula-injection protection).
-- **Human-in-the-Loop (HITL) Governance:** Database-persisted `ApprovalRequest` checkpoints pause workflows before sensitive deliverables, with atomic single-decision approval/rejection, `409 Conflict` replay protection, and immutable `AuditLog` trails.
-- **JWT / OIDC Authentication & RBAC:** PBKDF2-SHA256 local accounts + OIDC RS256 JWKS verification, `HttpOnly` `SameSite=Lax` session cookies + Bearer JWTs, JTI logout revocation, `Admin` / `Operator` / `Viewer` RBAC, and tenant/ownership IDOR isolation.
-- **Real-Time Observability & Premium Dark UI:** Live SSE (`/api/tasks/{id}/events`) with atomic sticky replay, interactive React Flow workflow graph, Three.js robot mascot, and route-split production bundle.
+**AgentOS** is a full-stack autonomous multi-agent AI platform built with **FastAPI, LangGraph, Google Gemini, Model Context Protocol (MCP), React 18, and TypeScript**. It transforms natural-language objectives and uploaded CSV datasets into structured execution plans, coordinates five specialized agents with real-time **Server-Sent Events (SSE)** telemetry, enforces database-backed **Human-in-the-Loop (HITL)** approval gates, and exports verified **PDF** and **Excel (`.xlsx`)** deliverables.
+
+<div align="center">
+
+![AgentOS Landing Page](assets/screenshots/01-landing-page.png)
+
+*Landing Overview featuring specialized agent cards, live API telemetry indicator, and a Three.js robot mascot (`http://127.0.0.1:5173/`).*
+
+</div>
+
+---
+
+## Key Features & Technical Highlights
+
+- **Conditional 5-Agent LangGraph Orchestration:** `Planner → Research → Analysis → Executor → Verifier` with shared `AgentState`, conditional edge routing (skipping unused agents to cut latency and token cost), bounded revision loops, and exponential-backoff `Retry-After` recovery on transient Gemini `429`/`503` responses.
+- **Official Model Context Protocol (MCP) Integration:** Dedicated `agentos-mcp-server` over `stdio` JSON-RPC managed by an event-loop-safe persistent `ClientSession`, enforcing `MCP_ALLOWED_SERVERS` and `ToolRegistry` allowlists with clean fallback when MCP is disabled.
+- **Zero-Hallucination Deterministic Analytics & Exports:**
+  - **CSV Analysis (`csv_analyzer`):** Exact Pandas & NumPy profiling, aggregations, correlations, trends, and outlier detection computed deterministically before LLM synthesis.
+  - **Visualizations (`chart_generator`):** Automated Matplotlib PNG charts paired with interactive frontend Recharts dashboards.
+  - **Deliverables (`pdf_report_generator`, `excel_report_generator`):** ReportLab multi-page PDFs (using atomic `KeepTogether` pagination so chart headings never orphan from visuals) and multi-sheet OpenPyXL `.xlsx` workbooks with live Excel formulas, embedded charts, and formula-injection sanitization.
+- **Backend-Enforced Human-in-the-Loop (HITL) Governance:** Database-persisted `ApprovalRequest` checkpoints pause workflows at `awaiting_approval` until an authorized Operator/Admin approves or rejects, guarded by atomic `WHERE status = 'pending'` SQL updates (`409 Conflict` replay protection) and immutable `AuditLog` entries.
+- **Defense-in-Depth Security & Auth Architecture:**
+  - **Auth & RBAC:** `PBKDF2-SHA256` (`310,000` iterations) local accounts + OIDC `RS256`/`ES256` JWKS verification, `HttpOnly` `SameSite=Lax` cookies + Bearer JWTs, JTI logout revocation, `Admin` / `Operator` / `Viewer` RBAC, and strict cross-tenant / owner IDOR enforcement (`assert_resource_access`).
+  - **Guards:** SSRF IPv4/IPv6 + URL-credential filtering (`web_search`), delimiter-escaped untrusted content wrappers (`<untrusted_input>`, `<untrusted_external_sources>`), magic/NUL-byte upload inspection, `X-Content-Type-Options` / `X-Frame-Options` headers, request body limits, and Redis-backed sliding-window rate limiting (with in-memory fallback).
+- **Real-Time Observability & Route-Split Dark UI:** Live SSE streaming (`/api/tasks/{id}/events`) with atomic sticky lifecycle replay, interactive `@xyflow/react` workflow DAG, `React.lazy` route splitting, and clear Demo vs. Live execution labeling.
 
 ---
 
@@ -76,7 +107,50 @@ flowchart LR
     Stamp --> Done(["Completed"])
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module breakdown.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the detailed layer-by-layer breakdown.
+
+---
+
+## Project Structure
+
+```text
+AgentOS/
+├── .github/workflows/ci.yml      # GitHub Actions CI (pytest, tsc/vite/npm audit, Docker Compose build)
+├── .env.example                  # Safe local development configuration template
+├── .env.production.example       # Hardened production configuration template
+├── docker-compose.yml            # Multi-service orchestration (Redis, FastAPI backend, Nginx frontend)
+├── assets/
+│   ├── agentos-banner.svg        # Vector project banner
+│   └── screenshots/              # 12 verified, sanitized application screenshots
+├── backend/
+│   ├── main.py                   # FastAPI entrypoint, security middleware & lifespan manager
+│   ├── config.py                 # Pydantic Settings loader (backend-only secrets)
+│   ├── pytest.ini                # Cross-platform Python import path & test discovery config
+│   ├── requirements.txt          # Pinned backend dependencies
+│   ├── Dockerfile                # Non-root Python 3.13 production image
+│   ├── agents/                   # Planner, Research, Analysis, Executor & Verifier nodes
+│   ├── api/                      # REST & SSE routers (auth, tasks, approvals, reports, analytics, settings)
+│   ├── database/                 # SQLAlchemy ORM models, indexes & SQLite WAL session setup
+│   ├── mcp_server/               # Official MCP FastMCP stdio tool server
+│   ├── services/                 # Auth/RBAC, Gemini client, LangGraph live/demo executors, SSE bus, security
+│   ├── tools/                    # web_search, csv_analyzer, chart_generator, pdf_generator, excel_generator
+│   ├── workflows/                # LangGraph StateGraph wiring & AgentState definitions
+│   └── tests/                    # 35 automated pytest tests + synthetic CSV test fixture
+├── deploy/
+│   └── nginx-https.conf          # Production TLS reverse proxy reference configuration
+├── docs/
+│   ├── API.md                    # REST & SSE API reference
+│   ├── ARCHITECTURE.md           # Architecture & multi-agent orchestration reference
+│   ├── DEMO_AND_SCREENSHOTS.md   # Interview walkthrough script & screenshot guide
+│   ├── DEPLOYMENT.md             # Local & Docker deployment runbook
+│   ├── PORTFOLIO_AND_INTERVIEW.md# Resume bullets & technical Q&A
+│   └── SECURITY.md               # Security controls & pre-deployment hardening notes
+└── frontend/
+    ├── Dockerfile                # Multi-stage Node 22 build -> Nginx 1.27 Alpine runtime
+    ├── nginx.conf                # Frontend SPA & SSE reverse-proxy config
+    ├── package.json              # React 18, TypeScript, Vite, Tailwind, React Flow, Recharts, Three.js
+    └── src/                      # Route-split pages, components, AuthGate, SSE context & API client
+```
 
 ---
 
@@ -84,10 +158,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module breakdown.
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 18, TypeScript, Vite 6, Tailwind CSS, Framer Motion, Lucide React, Recharts, `@xyflow/react`, Three.js (`@react-three/fiber`) |
-| **Backend** | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2.x, SQLite (WAL), PyJWT (`HS256` & OIDC `RS256` JWKS), Redis (optional) |
+| **Frontend** | React 18, TypeScript 5.6, Vite 6, Tailwind CSS, Framer Motion, Lucide React, Recharts, `@xyflow/react`, Three.js (`@react-three/fiber`) |
+| **Backend** | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2.x, SQLite (WAL), PyJWT (`HS256` & OIDC `RS256` JWKS), Redis 7 (optional) |
 | **AI & Protocol** | LangGraph, Google Gemini (`google-genai`), Model Context Protocol (`mcp` SDK `stdio` transport) |
-| **Data & Reports** | Pandas, NumPy, Matplotlib, ReportLab, OpenPyXL, PyPDF, `ddgs` / Tavily / Serper |
+| **Data & Exports** | Pandas, NumPy, Matplotlib, ReportLab, OpenPyXL, PyPDF, `ddgs` / Tavily / Serper |
 | **Deployment & CI** | Multi-stage Dockerfiles, Docker Compose, Nginx TLS reverse proxy, GitHub Actions CI |
 
 ---
@@ -97,25 +171,25 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module breakdown.
 ### 1. Configure Environment
 ```bash
 cp .env.example .env
-# Edit .env and set GEMINI_API_KEY, DEMO_MODE=false, MCP_ENABLED=true
+# Optional for Live AI + MCP: set GEMINI_API_KEY, DEMO_MODE=false, and MCP_ENABLED=true
 ```
-> Without `GEMINI_API_KEY`, AgentOS runs strictly in clearly labeled **Demo Mode** instead of simulating live AI.
+> Without `GEMINI_API_KEY`, AgentOS runs cleanly in clearly labeled **Demo Mode** instead of simulating live AI execution. Never commit `.env` or secret files.
 
 ### 2. Local Setup (Windows / macOS / Linux)
 ```powershell
-# Backend
+# Terminal 1 — Backend
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1    # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn main:app --host 127.0.0.1 --port 8000
 
-# Frontend (new terminal)
+# Terminal 2 — Frontend
 cd frontend
-npm install                     # On Windows if npm.ps1 shim conflicts, run npm.cmd
+npm install                     # On Windows, use npm.cmd if npm.ps1 execution policy conflicts
 npm run dev
 ```
-Open **`http://127.0.0.1:5173/`** and click **Launch Dashboard** to create the initial **Workspace Administrator** account (no hardcoded passwords exist).
+Open **`http://127.0.0.1:5173/`** and click **Launch Dashboard** to register the initial **Workspace Administrator** account (zero hardcoded credentials exist).
 
 ### 3. Docker Compose Setup
 ```bash
@@ -123,21 +197,32 @@ cp .env.production.example .env
 # Set GEMINI_API_KEY, AUTH_JWT_SECRET (48+ chars), and CORS_ORIGINS
 docker compose up -d --build
 ```
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for HTTPS reverse-proxy setup (`deploy/nginx-https.conf`) and operational notes.
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for HTTPS reverse-proxy setup ([deploy/nginx-https.conf](deploy/nginx-https.conf)) and operational guidance.
 
 ---
 
 ## Usage Examples
 
-- **Autonomous Web Research:** Submit *"Research recent Model Context Protocol adoption trends and generate a cited PDF brief"* (`Research`) → `Planner` routes `web_search` via MCP `stdio`, `Research` extracts verified public URLs, `Executor` + `Verifier` export a cited ReportLab PDF.
-- **CSV Dataset Intelligence:** Upload `backend/tests/fixtures/sample_sales.csv` in **New Task**, select `Data Analysis`, and submit *"Analyze revenue totals and product leaders and export PDF and Excel reports"* → Pandas computes exact totals, Matplotlib renders charts, and OpenPyXL builds a 6-tab formula-driven `.xlsx` workbook alongside the PDF.
-- **Human-in-the-Loop Governance:** Keep **Require Human-in-the-Loop approval** enabled → workflow pauses at `awaiting_approval` until an authorized Operator/Admin approves or rejects via the modal or `/approvals`.
+- **Autonomous Web Research:** Submit *"Research recent Model Context Protocol adoption trends and generate a cited PDF brief"* (`Research`) → `Planner` routes `web_search` via MCP `stdio`, `Research` gathers verified public URLs, and `Executor` + `Verifier` produce a cited ReportLab PDF.
+- **CSV Dataset Intelligence:** Upload [sample_sales.csv](backend/tests/fixtures/sample_sales.csv) in **New Task**, select `Data Analysis`, and prompt *"Analyze revenue totals and product leaders and export PDF and Excel reports"* → Pandas computes exact totals, Matplotlib renders charts, and OpenPyXL exports a multi-sheet formula-driven `.xlsx` workbook alongside the PDF.
+- **Human-in-the-Loop Governance:** Keep **Require Human-in-the-Loop approval** enabled → execution pauses at `awaiting_approval` until an authorized Operator/Admin approves or rejects via the Approval Modal or `/approvals`.
 
 ---
 
-## Screenshots
+## Implemented Status vs. Pending Production Readiness
 
-All 12 screenshots below were captured directly from a live local **AgentOS** session in Chrome (`assets/screenshots/`) with personal identifiers redacted:
+| Area | Implemented & Verified | Pending Before Public Production |
+| :--- | :--- | :--- |
+| **Orchestration & MCP** | 5-agent LangGraph routing, conditional skipping, `Retry-After` backoff, persistent MCP `stdio` server & fallback (`35/35` pytest tests passing locally) | — |
+| **Auth, RBAC & Multi-Tenancy** | `PBKDF2-SHA256`, `HttpOnly` JWT cookies + Bearer headers, JTI logout revocation, `Admin`/`Operator`/`Viewer` RBAC, IDOR checks, JWKS `RS256` OIDC token verification | Wire interactive SPA OAuth2 PKCE login redirects if integrating an external IdP |
+| **Security & Data Safety** | Security headers, SSRF IPv4/IPv6 blocks, formula-injection neutralization, upload validation, secret redaction, `0` high/moderate npm vulnerabilities | Verify live TLS termination via [deploy/nginx-https.conf](deploy/nginx-https.conf) on a Linux host |
+| **Infrastructure & Scaling** | Multi-stage Dockerfiles, Compose health checks, non-root backend user, Redis sliding-window rate limiter, GitHub Actions CI | Run `docker compose up -d --build` on a Docker host; migrate `DATABASE_URL` from SQLite WAL to PostgreSQL for multi-replica scaling |
+
+---
+
+## Screenshots Showcase
+
+All 12 screenshots below were captured from a live local **AgentOS** session in Chrome ([assets/screenshots/](assets/screenshots/)) with personal identifiers redacted:
 
 | # | Screen | Preview |
 | :--- | :--- | :--- |
@@ -154,21 +239,22 @@ All 12 screenshots below were captured directly from a live local **AgentOS** se
 | 11 | **Generated PDF Report** (`rpt_292753e33d8e.pdf`) — Multi-page ReportLab deliverable in Chrome viewer | ![Generated PDF Report](assets/screenshots/11-generated-pdf-report.png) |
 | 12 | **Generated Excel Workbook** (`rpt_38a841d827d6.xlsx`) — Verified XLSX deliverable in-app preview modal | ![Generated Excel Workbook](assets/screenshots/12-generated-excel-workbook.png) |
 
-> See [docs/DEMO_AND_SCREENSHOTS.md](docs/DEMO_AND_SCREENSHOTS.md) for the live demonstration script and recapture instructions (including opening `.xlsx` files directly in Excel or LibreOffice Calc).
+> See [docs/DEMO_AND_SCREENSHOTS.md](docs/DEMO_AND_SCREENSHOTS.md) for the live demonstration script and instructions for capturing Excel workbooks directly in Excel / LibreOffice Calc.
 
 ---
 
-## Security & API Documentation
+## Documentation & Verification
 
-- **Security Architecture & Auth Checklist:** [docs/SECURITY.md](docs/SECURITY.md)
-- **REST & SSE API Reference:** [docs/API.md](docs/API.md)
-- **Deployment & Reverse Proxy Guide:** [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
-- **Portfolio, Resume Bullets & Interview Q&A:** [docs/PORTFOLIO_AND_INTERVIEW.md](docs/PORTFOLIO_AND_INTERVIEW.md)
+| Document | Purpose |
+| :--- | :--- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System layers, LangGraph state flow, and MCP subprocess architecture |
+| [docs/API.md](docs/API.md) | REST endpoints, Auth/RBAC routes, and real-time SSE event schemas |
+| [docs/SECURITY.md](docs/SECURITY.md) | Input/SSRF/prompt-injection hardening and deployment security checklist |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Local Windows/Linux and Docker + Nginx deployment steps |
+| [docs/PORTFOLIO_AND_INTERVIEW.md](docs/PORTFOLIO_AND_INTERVIEW.md) | Resume bullet points and technical deep-dive Q&A |
+| [docs/DEMO_AND_SCREENSHOTS.md](docs/DEMO_AND_SCREENSHOTS.md) | Guided demo checklist and screenshot guidelines |
 
----
-
-## Testing
-
+### Run Verification Locally
 ```powershell
 # Backend unit, integration, MCP, HITL, security & auth suite (35 tests)
 cd backend
@@ -179,11 +265,3 @@ cd frontend
 npm run typecheck
 npm run build
 ```
-
----
-
-## Pending Verification & Known Limitations
-
-- **Docker & HTTPS Live Verification Pending:** `docker` is not installed on the local development workstation, so `docker compose up -d --build` and live TLS reverse-proxy (`deploy/nginx-https.conf`) termination must be verified on a Docker/Linux host before public internet deployment.
-- **Single-Node SQLite:** SQLite WAL handles single-instance deployments cleanly; multi-replica horizontal scaling requires switching `DATABASE_URL` to PostgreSQL.
-- **External OIDC Redirects:** AgentOS verifies OIDC JWTs via JWKS (`POST /api/auth/oidc/token` & Bearer); interactive browser OAuth PKCE redirects should be wired to your IdP's SPA login flow if deploying external SSO.
