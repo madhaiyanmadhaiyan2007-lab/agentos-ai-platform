@@ -39,7 +39,7 @@
 
 ## 3. HTTPS Reverse Proxy (Public Production)
 Before exposing AgentOS publicly:
-1. Terminate TLS 1.2/1.3 using [deploy/nginx-https.conf](file:///d:/downloads/AgentOS/deploy/nginx-https.conf) (with Let's Encrypt or managed certificates).
+1. Terminate TLS 1.2/1.3 using [deploy/nginx-https.conf](../deploy/nginx-https.conf) (with Let's Encrypt or managed certificates).
 2. Keep `proxy_buffering off;` and `proxy_read_timeout 3600s;` for `/api/` so real-time SSE streams do not stall.
 3. Set `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, and `AUTH_ALLOW_SELF_REGISTRATION=false` (or configure OIDC JWKS).
 4. Always back up `backend/data/agentos.db` before schema upgrades using SQLite's online backup API.

@@ -22,19 +22,29 @@ AgentOS is hardened for local and controlled development operation:
 
 ---
 
-## Mandatory Authentication & Authorization Requirements Before Public Deployment
+## Implemented Authentication, Authorization & Rate Limiting (Phase 8+)
 
-AgentOS currently operates **without user authentication** (intended for single-operator localhost use). Before exposing AgentOS on a shared network or public internet, implement all of the following:
+AgentOS enforces backend authentication, RBAC, and tenant/ownership isolation across protected `/api/*` endpoints (see [backend/services/auth.py](../backend/services/auth.py) and [docs/API.md](API.md)):
 
-1. **User Authentication (OIDC / OAuth2 / JWT)**:
-   - Require authenticated sessions or bearer JWTs (short-lived access tokens + HttpOnly/Secure/SameSite refresh cookies) on every `/api/*` endpoint except `/api/health`.
-   - Enforce TLS termination (`HTTPS` only) with `Strict-Transport-Security` (HSTS).
-2. **Role-Based Access Control (RBAC)**:
-   - Separate roles such as `viewer` (read tasks/reports), `operator` (create tasks, upload files, cancel runs), and `approver`/`admin` (decide HITL approvals, trigger MCP discovery, manage uploads).
-   - Bind `ApprovalDecisionRequest.decided_by` to the verified authenticated user identity from the token/session rather than accepting client-supplied strings.
-3. **Tenant / Resource Ownership Isolation**:
-   - Associate `tasks`, `uploaded_files`, `generated_reports`, `approval_requests`, and `audit_logs` with `owner_id` / `tenant_id` and filter every query and `/api/reports/{id}/download` / `/api/tasks/{id}/events` check by authorized owner or role.
-4. **Distributed Rate Limiting & WAF**:
-   - Replace the single-process in-memory `SlidingWindowRateLimiter` with a Redis-backed limiter if running multiple Uvicorn workers, and place behind a reverse proxy/WAF.
-5. **Production Environment Checklist**:
-   - Set `APP_ENV=production`, restrict `CORS_ORIGINS` strictly to the production frontend origin(s), store secrets in a vault/secret manager, and enable centralized immutable audit log shipping.
+1. **Authentication (`PBKDF2-SHA256` + JWT + OIDC JWKS):**
+   - Passwords are hashed with `PBKDF2-HMAC-SHA256` (`310,000` iterations, per-user 16-byte random salt, constant-time comparison).
+   - Sessions issue signed `HS256` JWTs with unique `jti` claims delivered as both `HttpOnly`, `SameSite=Lax` cookies (`agentos_session`) and Bearer tokens (`POST /api/auth/logout` revokes active JTIs in SQLite).
+   - When `APP_ENV=production`, `get_jwt_secret()` enforces an explicit `AUTH_JWT_SECRET` (48+ chars recommended).
+   - Optional OIDC token exchange (`POST /api/auth/oidc/token`) verifies external identity tokens via JWKS, restricting algorithms to `RS256`/`RS384`/`RS512`/`ES256`/`ES384` and validating `iss`, `aud`, `exp`, and `sub`.
+2. **Role-Based Access Control (RBAC) & IDOR Isolation:**
+   - Distinct roles (`admin`, `operator`, `viewer`) enforced on backend FastAPI dependencies (`get_current_user`, `require_roles`).
+   - Tasks, uploads, reports, approvals, and audit logs store `tenant_id` and `owner_id`; detail, SSE, cancel, delete, approval, and report download routes enforce `assert_resource_access()`, returning `403 Forbidden` and logging `authz_denied` on unauthorized access.
+   - `ApprovalDecisionRequest.decided_by` is bound on the backend to the authenticated principal identity rather than trusting client-supplied identity strings.
+3. **Distributed Rate Limiting with Graceful Fallback:**
+   - `RedisBackedRateLimiter` ([backend/services/security.py](../backend/services/security.py)) uses Redis sorted-set sliding windows (`ZREMRANGEBYSCORE`, `ZCARD`, `ZADD`, `PEXPIRE`) when `REDIS_URL` is configured and reachable, and falls back automatically to the bounded in-memory `SlidingWindowRateLimiter` when `REDIS_URL` is blank, unreachable, or the optional `redis` client package is absent locally.
+
+---
+
+## Pending Production Deployment Requirements (Before Public Exposure)
+
+Before exposing AgentOS on a public domain or shared multi-worker infrastructure, complete these operational steps:
+
+1. **Docker & Live TLS Reverse Proxy Verification:** Run `docker compose up -d --build` on a Docker/Linux host (Docker Engine is not installed on the local development workstation), terminate TLS 1.2/1.3 using [deploy/nginx-https.conf](../deploy/nginx-https.conf) with HSTS and `proxy_buffering off` for SSE, and set `AUTH_COOKIE_SECURE=true`.
+2. **Production Secrets & Registration Policy:** Configure `APP_ENV=production`, a strong `AUTH_JWT_SECRET`, strict `CORS_ORIGINS`, secret-manager storage for `GEMINI_API_KEY` / API keys, and keep `AUTH_ALLOW_SELF_REGISTRATION=false` (as templated in [.env.production.example](../.env.production.example)).
+3. **External OIDC Interactive Login Redirects:** If enabling external SSO in browsers, wire the frontend SPA login flow to redirect to your IdP's authorization/PKCE endpoint before exchanging tokens at `POST /api/auth/oidc/token`.
+4. **Multi-Replica Database Scaling:** Local deployments use single-node SQLite WAL; horizontal scaling across multiple backend replicas requires migrating `DATABASE_URL` to PostgreSQL and enabling Redis (`REDIS_URL`).
