@@ -33,8 +33,33 @@ deadline_var: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
 )
 
 
+@dataclass
+class ModelCallBudget:
+    """Cumulative per-task LLM call tracker including retries, fallbacks, and resumes."""
+
+    used: int = 0
+    limit: int = 10
+
+    def consume(self) -> int:
+        if self.used >= self.limit:
+            raise GeminiBudgetExceededError(
+                f"Per-task model call limit reached ({self.used}/{self.limit} calls including retries/resumes)."
+            )
+        self.used += 1
+        return self.used
+
+
+model_call_budget_var: contextvars.ContextVar[Optional[ModelCallBudget]] = contextvars.ContextVar(
+    "agentos_model_call_budget", default=None
+)
+
+
 class GeminiError(Exception):
     """Base exception for Gemini API failures (never contains raw credentials)."""
+
+
+class GeminiBudgetExceededError(GeminiError):
+    """Per-task cumulative model call cap reached."""
 
 
 class GeminiAuthError(GeminiError):
@@ -191,6 +216,8 @@ class GeminiClientService:
             return GeminiNetworkError("Gemini request timed out."), True, None, None
         if isinstance(exc, (ConnectionError, OSError)):
             return GeminiNetworkError(f"Network communication error: {msg}"), True, None, None
+        if isinstance(exc, GeminiBudgetExceededError):
+            return exc, False, None, None
         if isinstance(exc, GeminiError):
             transient = isinstance(exc, GeminiRateLimitError) or (
                 isinstance(exc, GeminiNetworkError) and any(c in str(exc) for c in ("503", "502", "504", "timed out"))
@@ -297,6 +324,10 @@ class GeminiClientService:
             if remaining <= 0.5:
                 raise GeminiNetworkError("Overall workflow execution timeout exceeded.")
 
+            budget = model_call_budget_var.get()
+            if budget is not None:
+                budget.consume()
+
             call_timeout = min(float(timeout_s) + 2.0, remaining)
             try:
                 result = await self._invoke_once(
@@ -371,9 +402,12 @@ class GeminiClientService:
                     continue
 
         # Bounded optional non-paid fallback attempt ONLY after primary transient retries exhaust
-        if fallback_model and last_error is not None:
+        if fallback_model and last_error is not None and not isinstance(last_error, GeminiBudgetExceededError):
             remaining = _remaining_budget()
             if remaining > 4.0:
+                budget = model_call_budget_var.get()
+                if budget is not None:
+                    budget.consume()
                 await self._notify_retry(
                     {
                         "event": "fallback_model",

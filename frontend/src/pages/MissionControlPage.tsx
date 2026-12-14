@@ -11,6 +11,7 @@ import {
   Clock,
   Cpu,
   Download,
+  Eye,
   FileSpreadsheet,
   FileText,
   Layers,
@@ -58,6 +59,8 @@ const PIE_COLORS: Record<TaskCategory, string> = {
 
 export const MissionControlPage: React.FC = () => {
   const {
+    authUser,
+    canOperate,
     health,
     agentStates,
     toolStates,
@@ -84,11 +87,18 @@ export const MissionControlPage: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [chartScope, setChartScope] = useState<"session" | "7days">("7days");
+  const [previewPdf, setPreviewPdf] = useState<{
+    title: string;
+    inlineUrl: string;
+    downloadUrl: string;
+    fileName: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isRunning = activeRun?.status === "running" || activeRun?.status === "pending";
   const isAwaitingApproval = activeRun?.status === "awaiting_approval";
   const isLiveBackend = health.status === "ok" && health.mode === "live";
+  const isAdmin = authUser?.role === "admin";
   const progress = activeRun?.progress ?? 0;
 
   const handleSelectedAttachment = async (file: File | null) => {
@@ -119,13 +129,17 @@ export const MissionControlPage: React.FC = () => {
 
   const handleExecute = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canOperate) {
+      setFormError(`Read-only role '${authUser?.role ?? "viewer"}' cannot execute new tasks.`);
+      return;
+    }
     if (isRunning) return;
     if (prompt.trim().length < 3) {
       setFormError("Please enter at least 3 characters or choose an example suggestion below.");
       return;
     }
     setFormError(null);
-    const executionMode = selectedMode === "demo" ? "demo" : isLiveBackend ? "live" : "demo";
+    const executionMode = selectedMode === "demo" || !isLiveBackend || !isAdmin ? "demo" : "live";
     const res = await executeDemoTask({ prompt, category, file: attachedFile, executionMode });
     if (!res.ok && res.error) {
       setFormError(res.error);
@@ -298,21 +312,27 @@ export const MissionControlPage: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={!canOperate}
                     onClick={() => setSelectedMode("auto")}
-                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                      selectedMode === "auto" && isLiveBackend
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                      selectedMode === "auto" && isLiveBackend && isAdmin
                         ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
                         : selectedMode === "auto"
                           ? "border-amber-400/40 bg-amber-500/10 text-amber-300"
                           : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
                     }`}
                   >
-                    {isLiveBackend ? `Live AI (${health.gemini_model ?? "Gemini"})` : "Auto (Demo)"}
+                    {isLiveBackend
+                      ? isAdmin
+                        ? `Live AI (${health.gemini_model ?? "Gemini"})`
+                        : "Live AI (Admin Only)"
+                      : "Auto (Demo)"}
                   </button>
                   <button
                     type="button"
+                    disabled={!canOperate}
                     onClick={() => setSelectedMode("demo")}
-                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                       selectedMode === "demo"
                         ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
                         : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
@@ -323,22 +343,37 @@ export const MissionControlPage: React.FC = () => {
                 </div>
               </div>
 
+              {!canOperate && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  <span>
+                    Read-only Viewer mode: you can inspect workflows, analytics, and PDF/Excel report previews, while new AI task execution is disabled.
+                  </span>
+                </div>
+              )}
+
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <div className="relative flex-1 flex items-center rounded-xl border border-slate-700/80 bg-[#080B16]/90 px-3.5 py-2.5 focus-within:border-violet-400/80 focus-within:shadow-[0_0_20px_rgba(139,92,246,0.2)] transition-all">
                   <input
                     type="text"
                     value={prompt}
+                    disabled={!canOperate}
                     onChange={(e) => {
                       setPrompt(e.target.value);
                       if (formError) setFormError(null);
                     }}
-                    placeholder="Describe your task in natural language..."
+                    placeholder={
+                      canOperate
+                        ? "Describe your task in natural language..."
+                        : "Read-only viewer role — task submission disabled"
+                    }
                     aria-label="Describe your task in natural language"
-                    className="w-full bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none pr-10"
+                    className="w-full bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none pr-10 disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                   <input
                     ref={fileInputRef}
                     type="file"
+                    disabled={!canOperate}
                     accept={ALLOWED_UPLOAD_EXTENSIONS.join(",")}
                     onChange={handleFileChange}
                     className="hidden"
@@ -346,9 +381,14 @@ export const MissionControlPage: React.FC = () => {
                   />
                   <button
                     type="button"
+                    disabled={!canOperate}
                     onClick={() => fileInputRef.current?.click()}
-                    title={`Attach file (${ALLOWED_UPLOAD_EXTENSIONS.join(", ")}, max 10 MB)`}
-                    className="ml-2 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-cyan-300 transition-colors"
+                    title={
+                      !canOperate
+                        ? `Role '${authUser?.role ?? "viewer"}' is read-only`
+                        : `Attach file (${ALLOWED_UPLOAD_EXTENSIONS.join(", ")}, max 10 MB)`
+                    }
+                    className="ml-2 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
                     <Paperclip className="h-4 w-4" />
                   </button>
@@ -366,10 +406,12 @@ export const MissionControlPage: React.FC = () => {
                 ) : (
                   <button
                     type="submit"
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#8B5CF6] via-[#7C3AED] to-[#6366F1] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(139,92,246,0.48)] hover:brightness-110 transition-all"
+                    disabled={!canOperate}
+                    title={!canOperate ? `Role '${authUser?.role ?? "viewer"}' is read-only` : undefined}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#8B5CF6] via-[#7C3AED] to-[#6366F1] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(139,92,246,0.48)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    Execute Task
+                    {canOperate ? "Execute Task" : "Read-Only Viewer"}
                   </button>
                 )}
               </div>
@@ -720,10 +762,29 @@ export const MissionControlPage: React.FC = () => {
                         {activeRun.reports.map((rep) => {
                           const isPdf = rep.format.toUpperCase() === "PDF" || rep.fileName?.endsWith(".pdf");
                           const isXlsx = rep.format.toUpperCase() === "XLSX" || rep.fileName?.endsWith(".xlsx");
+                          const dlUrl = rep.downloadUrl ?? `/api/reports/${rep.id}/download`;
+                          const inlineUrl = `${dlUrl}${dlUrl.includes("?") ? "&" : "?"}inline=true`;
                           return (
-                            <a
-                              key={rep.id}
-                              href={rep.downloadUrl ?? `/api/reports/${rep.id}/download`}
+                            <React.Fragment key={rep.id}>
+                              {isPdf && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPdf({
+                                      title: rep.title || "PDF Report Preview",
+                                      inlineUrl,
+                                      downloadUrl: dlUrl,
+                                      fileName: rep.fileName ?? `${rep.id}.pdf`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/45 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 transition-colors"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  Preview PDF
+                                </button>
+                              )}
+                              <a
+                                href={dlUrl}
                               download={rep.fileName}
                               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                                 isPdf
@@ -740,6 +801,7 @@ export const MissionControlPage: React.FC = () => {
                               )}
                               Download {isPdf ? "PDF" : isXlsx ? "Excel" : "Report"}
                             </a>
+                            </React.Fragment>
                           );
                         })}
                       </div>
@@ -1011,6 +1073,44 @@ export const MissionControlPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {previewPdf && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="glass-panel-purple w-full max-w-4xl rounded-2xl p-5 space-y-3 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="font-mono text-[11px] text-violet-300">Inline PDF Preview</span>
+                <h3 className="text-base font-bold text-white truncate">{previewPdf.title}</h3>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewPdf.downloadUrl}
+                  download={previewPdf.fileName}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#8B5CF6] to-[#6366F1] px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 transition-all"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download PDF
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPdf(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:text-white"
+                  aria-label="Close PDF preview"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 flex-1">
+              <iframe
+                src={previewPdf.inlineUrl}
+                title={`PDF preview for ${previewPdf.title}`}
+                className="h-[68vh] w-full bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 };

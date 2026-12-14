@@ -83,8 +83,8 @@ export const AnalyticsPage: React.FC = () => {
             <BarChart2 className="mx-auto h-10 w-10 text-slate-500" />
             <h2 className="text-base font-semibold text-white">No Production Telemetry Yet</h2>
             <p className="mx-auto max-w-md text-xs text-slate-400">
-              Charts remain empty until tasks are executed. Run a demo workflow from Mission Control
-              or wait for Phase 3 SQLite persistence.
+              Charts remain empty until tasks are executed. Run a workflow from Mission Control
+              to populate persistent execution telemetry.
             </p>
           </div>
         ) : (

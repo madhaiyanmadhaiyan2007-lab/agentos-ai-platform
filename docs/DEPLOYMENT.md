@@ -59,7 +59,7 @@ AgentOS includes a unified root [Dockerfile](../Dockerfile), [render.yaml](../re
    - `CORS_ORIGINS=https://<your-service>.onrender.com`
    - `AUTH_JWT_SECRET=<48+ char random secret>`
    - `DEPLOYMENT_PROFILE=render_free` (enforces `effective_mcp_enabled=false` to stay comfortably within Render's `512 MB` RAM limit while keeping full MCP `stdio` enabled locally)
-   - `DEMO_MODE=true` (safe deterministic portfolio execution with zero Gemini API spend)
+   - `DEMO_MODE=true` (safe deterministic portfolio execution with zero Gemini API spend; or set `DEMO_MODE=false` + `GEMINI_API_KEY` + `LIVE_AI_ADMIN_ONLY=true` + `MAX_LIVE_TASKS_PER_DAY=15` to allow Admin-only live AI PDF reports while keeping `recruiter-demo` strictly read-only)
    - `AUTH_ALLOW_SELF_REGISTRATION=false`, `TRUST_PROXY_HEADERS=true`, `AUTH_COOKIE_SECURE=true`
    - `DEMO_VIEWER_ENABLED=true`, `DEMO_VIEWER_EMAIL=recruiter-demo@agentos.local`, `DEMO_VIEWER_PASSWORD=<strong demo password>`
    - `ADMIN_BOOTSTRAP_EMAIL` & `ADMIN_BOOTSTRAP_PASSWORD` (pre-seeds the private Admin account so unauthenticated visitors cannot register as first Admin)

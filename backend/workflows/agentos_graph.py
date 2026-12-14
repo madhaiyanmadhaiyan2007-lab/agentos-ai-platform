@@ -9,7 +9,7 @@ from agents.executor import run_executor_agent
 from agents.planner import run_planner_agent
 from agents.research import run_research_agent
 from agents.verifier import run_verifier_agent
-from services.gemini_client import GeminiError, TokenUsage
+from services.gemini_client import GeminiError, TokenUsage, model_call_budget_var
 from workflows.state import AgentState
 
 ALL_AGENTS = ["planner", "research", "analysis", "executor", "verifier"]
@@ -18,8 +18,16 @@ ProgressHook = Callable[[str, str, dict], Awaitable[None]]
 
 
 def _accumulate_usage(state: AgentState, usage: TokenUsage, model: str) -> dict:
+    budget = model_call_budget_var.get()
+    next_calls = state.get("model_calls", 0) + 1
+    if budget is not None:
+        # Synchronize mocked-node calls and attempt-level HTTP calls monotonically
+        if budget.used < next_calls:
+            budget.used = next_calls
+        else:
+            next_calls = budget.used
     return {
-        "model_calls": state.get("model_calls", 0) + 1,
+        "model_calls": next_calls,
         "prompt_tokens": state.get("prompt_tokens", 0) + usage.prompt_tokens,
         "candidates_tokens": state.get("candidates_tokens", 0) + usage.candidates_tokens,
         "total_tokens": state.get("total_tokens", 0) + usage.total_tokens,
@@ -28,7 +36,9 @@ def _accumulate_usage(state: AgentState, usage: TokenUsage, model: str) -> dict:
 
 
 def _budget_exhausted(state: AgentState) -> bool:
-    return state.get("model_calls", 0) >= state.get("max_model_calls", 10)
+    budget = model_call_budget_var.get()
+    used = max(state.get("model_calls", 0), budget.used if budget is not None else 0)
+    return used >= state.get("max_model_calls", 10)
 
 
 def _snapshot_from_state(state: AgentState, updates: dict) -> dict:

@@ -11,8 +11,9 @@ from workflows.state import AgentState, ExecutorOutput
 
 SYSTEM_INSTRUCTION = """You are the Executor Agent inside AgentOS.
 Rules:
-- Synthesize a clear, accurate, executive-grade deliverable fulfilling the user's objective.
-- Produce title, executive summary, 2-5 structured sections, and actionable recommendations.
+- Synthesize a comprehensive, authoritative, well-structured deliverable fulfilling the user's objective.
+- Produce a clear title, thorough executive summary, 3-6 rich structured sections (using ### subheadings where helpful, concrete examples, comparisons, and practical takeaways), and actionable recommendations/conclusions.
+- When the topic involves programming, software engineering, algorithms, data structures, or technical configuration, ALWAYS include complete, idiomatic, runnable fenced Markdown code blocks (e.g. ```java ... ``` or ```python ... ```) with clear explanatory walkthroughs.
 - When <computed_dataset_metrics> are present, quote ONLY the exact numbers computed by Pandas.
 - When <verified_sources> are present, reference only those real URLs.
 - Never claim to have run shell commands or external side effects.
@@ -75,7 +76,7 @@ async def run_executor_agent(state: AgentState) -> Tuple[ExecutorOutput, TokenUs
         f"{metrics_block}"
         f"{sources_block}"
         f"{revision_block}\n\n"
-        "Generate the final structured deliverable."
+        "Generate a thorough, authoritative structured deliverable with clear headings, examples, and runnable fenced code blocks where relevant."
     )
 
     output, usage, model = await gemini_service.generate_structured(
@@ -83,7 +84,7 @@ async def run_executor_agent(state: AgentState) -> Tuple[ExecutorOutput, TokenUs
         user_prompt=prompt,
         schema_cls=ExecutorOutput,
         temperature=0.2,
-        max_output_tokens=1900,
+        max_output_tokens=3200,
     )
 
     selected_tools = state.get("selected_tools") or []

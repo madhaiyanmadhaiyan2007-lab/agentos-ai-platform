@@ -18,9 +18,9 @@ Agent & Tool routing rules:
   1. "web_search": Use when external/current technology research, news, or web facts are requested. Also provide 1-2 concise search_queries.
   2. "csv_analyzer": Use ONLY when a CSV dataset is attached.
   3. "chart_generator": Use when a CSV dataset is analyzed or charts/visualizations are requested.
-  4. "pdf_report_generator": Use when the user asks for a PDF, formal report, or executive research brief.
+  4. "pdf_report_generator": Use when the user asks for a PDF, formal report, research brief, concept explanation, tutorial, study guide, or technical deep dive.
   5. "excel_report_generator": Use when the user asks for Excel/XLSX/spreadsheet or attaches a CSV dataset for reporting.
-- For simple direct prompts (e.g. a quick checklist or short memo with no web research, no CSV, and no PDF/Excel requested), choose complexity="simple", omit unnecessary agents ("research", "analysis"), and leave selected_tools empty [].
+- For simple direct prompts with no web research, no CSV, no educational/conceptual breakdown, and no PDF/Excel requested, choose complexity="simple", omit unnecessary agents ("research", "analysis"), and leave selected_tools empty [].
 - For complex research, CSV analysis, or multi-format reporting tasks, choose complexity="complex" and include only the necessary agents and tools.
 - Set requires_human_approval=true only if the user explicitly asks to perform an external/consequential action (e.g. sending emails, modifying external systems, deleting resources, publishing externally)."""
 
@@ -69,8 +69,36 @@ async def run_planner_agent(state: AgentState) -> Tuple[PlannerPlan, TokenUsage,
         # Never select csv_analyzer when no CSV is attached
         tools = [t for t in tools if t != "csv_analyzer"]
 
-    wants_pdf = "pdf" in lower_instr or ("report" in lower_instr and plan.complexity == "complex")
+    resolved_cat = plan.category or state.get("requested_category") or "Research"
+    educational_keywords = (
+        "explain",
+        "concept",
+        "tutorial",
+        "guide",
+        "overview",
+        "architecture",
+        "language",
+        "algorithm",
+        "data structure",
+        "linkedlist",
+        "linked list",
+        "example",
+        "compare",
+        "difference",
+        "how does",
+        "what is",
+        "learn",
+        "study",
+        "notes",
+        "brief",
+    )
     wants_excel = any(k in lower_instr for k in ("excel", "xlsx", "spreadsheet", "workbook"))
+    wants_pdf = (
+        "pdf" in lower_instr
+        or "report" in lower_instr
+        or (resolved_cat in {"Research", "Report Generation"} and not wants_excel)
+        or (any(k in lower_instr for k in educational_keywords) and not wants_excel)
+    )
     if wants_pdf and "pdf_report_generator" not in tools:
         tools.append("pdf_report_generator")
     if wants_excel and "excel_report_generator" not in tools:

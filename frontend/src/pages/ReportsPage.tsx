@@ -147,7 +147,7 @@ export const ReportsPage: React.FC = () => {
 
         {selected && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <div className="glass-panel-purple w-full max-w-2xl rounded-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="glass-panel-purple w-full max-w-4xl rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <span className="font-mono text-xs text-violet-300">
@@ -155,24 +155,49 @@ export const ReportsPage: React.FC = () => {
                   </span>
                   <h3 className="text-lg font-bold text-white">{selected.title}</h3>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelected(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:text-white"
-                  aria-label="Close report preview"
-                >
-                  <X className="h-5 w-5" />
-                </button>
+                <div className="flex items-center gap-2">
+                  {selected.downloadUrl && (
+                    <a
+                      href={selected.downloadUrl}
+                      download={selected.fileName ?? `${selected.executionId.toLowerCase()}.pdf`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#8B5CF6] to-[#6366F1] px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 transition-all"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelected(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:text-white"
+                    aria-label="Close report preview"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">{selected.summary}</p>
-              <div className="space-y-3">
-                {selected.sections.map((sec) => (
-                  <div key={sec.heading} className="rounded-xl border border-slate-800 bg-[#080B16]/85 p-3.5">
-                    <h4 className="text-xs font-semibold text-sky-300">{sec.heading}</h4>
-                    <p className="mt-1 text-xs text-slate-200 leading-relaxed">{sec.content}</p>
-                  </div>
-                ))}
-              </div>
+              {(selected.format.toUpperCase() === "PDF" || selected.fileName?.toLowerCase().endsWith(".pdf")) &&
+              selected.downloadUrl ? (
+                <div className="overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950">
+                  <iframe
+                    src={`${selected.downloadUrl}${selected.downloadUrl.includes("?") ? "&" : "?"}inline=true`}
+                    title={`PDF preview for ${selected.title}`}
+                    className="h-[62vh] w-full bg-white"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {selected.sections.map((sec) => (
+                    <div key={sec.heading} className="rounded-xl border border-slate-800 bg-[#080B16]/85 p-3.5">
+                      <h4 className="text-xs font-semibold text-sky-300">{sec.heading}</h4>
+                      <p className="mt-1 whitespace-pre-wrap text-xs text-slate-200 leading-relaxed">
+                        {sec.content}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

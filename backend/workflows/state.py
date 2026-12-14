@@ -51,14 +51,14 @@ class AnalysisOutput(BaseModel):
 
 class ReportSection(BaseModel):
     heading: str = Field(..., min_length=1, max_length=140)
-    content: str = Field(..., min_length=1, max_length=3500)
+    content: str = Field(..., min_length=1, max_length=6000)
 
 
 class ExecutorOutput(BaseModel):
     """Structured output contract for Executor Agent."""
 
     title: str = Field(..., min_length=3, max_length=180)
-    summary: str = Field(..., min_length=10, max_length=1400)
+    summary: str = Field(..., min_length=10, max_length=1800)
     sections: List[ReportSection] = Field(..., min_length=1, max_length=8)
     recommendations: List[str] = Field(default_factory=list)
 

@@ -1,6 +1,8 @@
 """Professional ReportLab PDF report generator for AgentOS deliverables."""
 
 import asyncio
+import re
+import textwrap
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +19,7 @@ from reportlab.platypus import (
     KeepTogether,
     PageBreak,
     Paragraph,
+    Preformatted,
     SimpleDocTemplate,
     Spacer,
     Table,
@@ -66,6 +69,150 @@ def _safe_p(text: Any) -> str:
     return escape(str(text or "")).replace("\n", "<br/>")
 
 
+_CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```")
+_INLINE_CODE_SPLIT_RE = re.compile(r"(`[^`\n]+`)")
+_BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+
+
+def _inline_rich_p(text: Any) -> str:
+    """Safely render inline Markdown (`code` and **bold**) into XML-escaped ReportLab markup."""
+    parts = _INLINE_CODE_SPLIT_RE.split(str(text or ""))
+    rendered: List[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if len(part) >= 2 and part.startswith("`") and part.endswith("`"):
+            inner = escape(part[1:-1])
+            rendered.append(f"<font name='Courier' size='9' color='#4338CA'>{inner}</font>")
+        else:
+            escaped = escape(part)
+            escaped = _BOLD_RE.sub(r"<b>\1</b>", escaped)
+            rendered.append(escaped)
+    return "".join(rendered)
+
+
+def _wrap_code_lines(raw_code: str, width: int = 86) -> List[str]:
+    """Expand tabs and wrap overly long lines without corrupting indentation."""
+    wrapped: List[str] = []
+    for line in raw_code.replace("\t", "    ").rstrip("\r\n").splitlines():
+        if len(line) <= width:
+            wrapped.append(line)
+        else:
+            indent_len = len(line) - len(line.lstrip(" "))
+            sub_indent = " " * min(indent_len + 4, 16)
+            chunks = textwrap.wrap(
+                line,
+                width=width,
+                subsequent_indent=sub_indent,
+                break_long_words=True,
+                break_on_hyphens=False,
+            )
+            wrapped.extend(chunks or [""])
+    return wrapped or [""]
+
+
+def _render_code_card(
+    code_text: str,
+    lang: str,
+    *,
+    code_style: ParagraphStyle,
+    hdr_style: ParagraphStyle,
+) -> List[Any]:
+    """Render a fenced code block inside a styled monospace card that splits cleanly across pages."""
+    lines = _wrap_code_lines(code_text, width=84)
+    label = f"{lang.upper()} CODE" if lang else "CODE EXAMPLE"
+    rows: List[List[Any]] = [[Paragraph(f"<b>{escape(label)}</b>", hdr_style)]]
+    chunk_size = 28
+    for idx in range(0, len(lines), chunk_size):
+        chunk_text = "\n".join(lines[idx : idx + chunk_size])
+        rows.append([Preformatted(chunk_text, code_style)])
+
+    tbl = Table(rows, colWidths=[7.1 * inch], repeatRows=1)
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
+                ("BACKGROUND", (0, 1), (-1, -1), SURFACE_LIGHT),
+                ("BOX", (0, 0), (-1, -1), 0.75, BORDER_GRAY),
+                ("LINEBEFORE", (0, 1), (0, -1), 2.5, BRAND_PURPLE),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, 0), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+                ("TOPPADDING", (0, 1), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 7),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
+    )
+    return [Spacer(1, 4), tbl, Spacer(1, 8)]
+
+
+def _render_section_flowables(
+    content: str,
+    *,
+    body_style: ParagraphStyle,
+    h2_style: ParagraphStyle,
+    bullet_style: ParagraphStyle,
+    code_style: ParagraphStyle,
+    code_hdr_style: ParagraphStyle,
+) -> List[Any]:
+    """Parse prose, subheadings, lists, and fenced code blocks into ReportLab flowables."""
+    flowables: List[Any] = []
+    pos = 0
+    raw = str(content or "")
+
+    def _emit_prose(chunk: str) -> None:
+        buf: List[str] = []
+
+        def _flush_buf() -> None:
+            if buf:
+                flowables.append(Paragraph(_inline_rich_p(" ".join(buf)), body_style))
+                buf.clear()
+
+        for raw_line in chunk.splitlines():
+            line = raw_line.strip()
+            if not line:
+                _flush_buf()
+                continue
+            if line.startswith("### ") or line.startswith("## "):
+                _flush_buf()
+                heading_txt = line.lstrip("#").strip()
+                flowables.append(Paragraph(_inline_rich_p(heading_txt), h2_style))
+                continue
+            if line.startswith(("- ", "* ", "• ")):
+                _flush_buf()
+                flowables.append(Paragraph(f"&bull;&nbsp; {_inline_rich_p(line[2:].strip())}", bullet_style))
+                continue
+            num_match = re.match(r"^(\d+)\.\s+(.*)$", line)
+            if num_match:
+                _flush_buf()
+                flowables.append(
+                    Paragraph(f"<b>{num_match.group(1)}.</b> {_inline_rich_p(num_match.group(2).strip())}", bullet_style)
+                )
+                continue
+            buf.append(line)
+        _flush_buf()
+
+    for match in _CODE_FENCE_RE.finditer(raw):
+        if match.start() > pos:
+            _emit_prose(raw[pos : match.start()])
+        flowables.extend(
+            _render_code_card(
+                match.group(2),
+                match.group(1),
+                code_style=code_style,
+                hdr_style=code_hdr_style,
+            )
+        )
+        pos = match.end()
+
+    if pos < len(raw):
+        _emit_prose(raw[pos:])
+
+    return flowables or [Paragraph(_safe_p(raw), body_style)]
+
+
 def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
     report_id = (input_data.report_id or "").strip() or f"rpt_{uuid.uuid4().hex[:12]}"
     file_name = f"{report_id}.pdf"
@@ -101,6 +248,33 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         leading=14.5,
         textColor=TEXT_DARK,
         spaceAfter=6,
+    )
+    h2_style = ParagraphStyle(
+        "AgentOSH2",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        leading=15,
+        textColor=BRAND_NAVY,
+        spaceBefore=8,
+        spaceAfter=4,
+        keepWithNext=True,
+    )
+    bullet_style = ParagraphStyle(
+        "AgentOSBullet",
+        parent=body_style,
+        leftIndent=14,
+        spaceAfter=4,
+    )
+    code_style = ParagraphStyle(
+        "AgentOSCode",
+        parent=styles["Code"],
+        fontName="Courier",
+        fontSize=8.5,
+        leading=11.5,
+        textColor=TEXT_DARK,
+        leftIndent=0,
+        rightIndent=0,
     )
     small_style = ParagraphStyle(
         "AgentOSSmall",
@@ -206,14 +380,23 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
 
     # Executive Summary
     story.append(Paragraph("Executive Summary", h1_style))
-    story.append(Paragraph(_safe_p(input_data.summary), body_style))
+    story.append(Paragraph(_inline_rich_p(input_data.summary), body_style))
 
-    # Structured Narrative Sections
+    # Structured Narrative Sections (with subheadings, lists, and fenced code cards)
     for sec in input_data.sections:
         heading = sec.get("heading") or "Findings"
         content = sec.get("content") or ""
         story.append(Paragraph(_safe_p(heading), h1_style))
-        story.append(Paragraph(_safe_p(content), body_style))
+        story.extend(
+            _render_section_flowables(
+                content,
+                body_style=body_style,
+                h2_style=h2_style,
+                bullet_style=bullet_style,
+                code_style=code_style,
+                code_hdr_style=cell_hdr_style,
+            )
+        )
 
     # Deterministic Dataset Analysis Tables
     analysis = input_data.analysis_data or {}

@@ -301,3 +301,13 @@ class ApplicationSetting(Base):
     value: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class DailyLiveQuota(Base):
+    """Persistent atomic daily counter for live Gemini task executions."""
+
+    __tablename__ = "daily_live_quotas"
+
+    quota_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    used_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     allowed_upload_extensions: str = ".csv,.txt,.md,.json"
 
     # Safety & Orchestration
+    live_ai_admin_only: bool = True
+    max_live_tasks_per_day: int = 15
     max_workflow_retries: int = 2
     max_model_calls_per_task: int = 10
     gemini_max_attempts: int = 3

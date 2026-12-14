@@ -33,6 +33,7 @@ from models.schemas import (
 )
 from services.auth import assert_resource_access, get_current_user, require_roles
 from services.demo_executor import create_initial_agent_rows, demo_executor
+from services.quota_service import consume_daily_live_quota, get_daily_live_quota_status
 from services.event_bus import event_bus
 from services.live_executor import live_executor
 from services.logging_config import logger
@@ -43,11 +44,16 @@ router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 def _task_to_out(task: Task) -> TaskOut:
     wf = task.workflow_state or {}
     draft = wf.get("draft_output")
+    prior_calls = max(
+        int(wf.get("model_calls", 0) or 0),
+        int((task.model_usage or {}).get("model_calls", 0) or 0),
+    )
     can_resume = bool(
         task.status == "failed"
         and task.execution_mode == "live"
         and isinstance(draft, dict)
         and draft.get("title")
+        and prior_calls < get_settings().max_model_calls_per_task
     )
     return TaskOut(
         id=task.id,
@@ -121,11 +127,17 @@ async def create_task(
     settings = get_settings()
     resolved_mode = payload.execution_mode or ("demo" if settings.is_demo_mode else "live")
 
-    if resolved_mode == "live" and not settings.has_gemini_key:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Live AI mode requested, but GEMINI_API_KEY is not configured.",
-        )
+    if resolved_mode == "live":
+        if settings.live_ai_admin_only and current_user.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Live Gemini AI execution is restricted to authorized administrator accounts.",
+            )
+        if not settings.has_gemini_key:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Live AI mode requested, but GEMINI_API_KEY is not configured.",
+            )
 
     if payload.upload_id:
         upload = db.get(UploadedFile, payload.upload_id)
@@ -141,6 +153,17 @@ async def create_task(
             allow_legacy_unowned=True,
             resource_label="upload",
         )
+
+    if resolved_mode == "live":
+        allowed, used_today, _ = consume_daily_live_quota(db, settings.max_live_tasks_per_day)
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Daily live AI task quota reached ({used_today}/{settings.max_live_tasks_per_day} tasks used today UTC). "
+                    "Use Demo Mode or retry tomorrow UTC."
+                ),
+            )
 
     year = datetime.now(timezone.utc).year
     prefix = "DEMO" if resolved_mode == "demo" else "AGT"
@@ -235,6 +258,26 @@ def list_tasks(
     return TaskListResponse(tasks=[_task_to_out(t) for t in rows], total=total)
 
 
+@router.get("/quota")
+def get_live_quota(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return daily live AI quota status and per-user live execution authorization."""
+    settings = get_settings()
+    quota = get_daily_live_quota_status(db, settings.max_live_tasks_per_day)
+    can_run_live = bool(
+        settings.has_gemini_key
+        and (current_user.role == "admin" or (not settings.live_ai_admin_only and current_user.role == "operator"))
+    )
+    return {
+        **quota,
+        "max_model_calls_per_task": settings.max_model_calls_per_task,
+        "live_ai_admin_only": settings.live_ai_admin_only,
+        "live_ai_authorized": can_run_live,
+    }
+
+
 @router.get("/{task_id}", response_model=TaskDetailOut)
 def get_task(
     task_id: str,
@@ -291,6 +334,11 @@ async def resume_task_verification(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Verification resume is only supported for live AI tasks.",
         )
+    if settings.live_ai_admin_only and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Live Gemini AI verification resume is restricted to authorized administrator accounts.",
+        )
     if not settings.has_gemini_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -302,6 +350,15 @@ async def resume_task_verification(
             detail=f"Task '{task_id}' cannot resume verification from status '{task.status}'.",
         )
     wf = task.workflow_state or {}
+    prior_calls = max(
+        int(wf.get("model_calls", 0) or 0),
+        int((task.model_usage or {}).get("model_calls", 0) or 0),
+    )
+    if prior_calls >= settings.max_model_calls_per_task:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Per-task model call limit reached ({prior_calls}/{settings.max_model_calls_per_task} calls).",
+        )
     if not isinstance(wf.get("draft_output"), dict):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

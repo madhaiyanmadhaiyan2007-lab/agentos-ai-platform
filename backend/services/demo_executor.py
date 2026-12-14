@@ -313,10 +313,10 @@ class DemoTaskExecutor:
             completed_at = utc_now()
             total_dur = round((completed_at - started_at).total_seconds(), 2)
             report_id = f"rpt_{uuid.uuid4().hex[:12]}"
-            title = f"{category} Brief (Demo Placeholder)"
+            title = f"{category} Brief (Demo Preview)"
             summary = (
-                f"Phase 3 backend demo workflow completed for '{instruction}'. "
-                "Live Gemini AI synthesis and ReportLab/OpenPyXL binary exports are scheduled for Phases 4–5."
+                f"Deterministic portfolio demo workflow completed for '{instruction}'. "
+                "Sign in as an authorized administrator with Live AI enabled for real Gemini synthesis and dynamically generated PDF reports."
             )
             sections = [
                 {"heading": "Task Instruction", "content": instruction},
@@ -325,12 +325,12 @@ class DemoTaskExecutor:
                     "content": (
                         f"Processed attached file '{attached_filename}'."
                         if attached_filename
-                        else "Executed without external file attachment in Demo Mode."
+                        else "Executed without external file attachment in deterministic Demo Mode."
                     ),
                 },
                 {
                     "heading": "Verification Note",
-                    "content": "Completed by DemoTaskExecutor with persistent SQLite telemetry. Not real LLM output.",
+                    "content": "Completed by DemoTaskExecutor with persistent database telemetry and synthetic preview output. Enable Live AI Mode (Admin only) for dynamic Gemini reasoning.",
                 },
             ]
             file_name, size_bytes = write_demo_report_artifact(

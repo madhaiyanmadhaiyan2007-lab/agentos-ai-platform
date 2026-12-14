@@ -20,7 +20,7 @@ from database.models import (
 )
 from database.session import db_session_scope
 from services.event_bus import event_bus
-from services.gemini_client import deadline_var, retry_hook_var
+from services.gemini_client import ModelCallBudget, deadline_var, model_call_budget_var, retry_hook_var
 from services.logging_config import logger
 from services.mcp_service import mcp_service
 from services.storage import read_upload_excerpt, write_live_report_artifact
@@ -722,8 +722,13 @@ class LiveLangGraphExecutor:
         )
 
         overall_timeout = max(20, settings.workflow_timeout_seconds)
+        budget = ModelCallBudget(
+            used=int(initial_state.get("model_calls", 0) or 0),
+            limit=int(initial_state.get("max_model_calls", settings.max_model_calls_per_task) or settings.max_model_calls_per_task),
+        )
         hook_token = retry_hook_var.set(retry_hook)
         deadline_token = deadline_var.set(time.monotonic() + overall_timeout)
+        budget_token = model_call_budget_var.set(budget)
         tool_token = tool_hook_var.set(tool_hook)
         domain_token = domain_event_var.set(domain_event_hook)
         approval_token = approval_check_var.set(approval_checker)
@@ -737,6 +742,7 @@ class LiveLangGraphExecutor:
         finally:
             retry_hook_var.reset(hook_token)
             deadline_var.reset(deadline_token)
+            model_call_budget_var.reset(budget_token)
             tool_hook_var.reset(tool_token)
             domain_event_var.reset(domain_token)
             approval_check_var.reset(approval_token)
@@ -749,9 +755,10 @@ class LiveLangGraphExecutor:
             raw_err = str(final_state["error_message"])
             completed_at = utc_now()
             total_dur = round((completed_at - started_at).total_seconds(), 2)
+            used_calls = max(int(final_state.get("model_calls", 0) or 0), budget.used)
             usage_payload = {
                 "model": final_state.get("model_name", settings.gemini_model),
-                "model_calls": final_state.get("model_calls", 0),
+                "model_calls": used_calls,
                 "prompt_tokens": final_state.get("prompt_tokens", 0),
                 "candidates_tokens": final_state.get("candidates_tokens", 0),
                 "total_tokens": final_state.get("total_tokens", 0),
@@ -763,30 +770,43 @@ class LiveLangGraphExecutor:
                 if task:
                     preserved_draft = (task.workflow_state or {}).get("draft_output") or final_state.get("draft_output")
                     has_draft = bool(preserved_draft)
+                    budget_hit = used_calls >= settings.max_model_calls_per_task
                     friendly_err = _format_user_friendly_error(raw_err, has_draft=has_draft)
 
                     task.status = "failed"
                     task.error_message = friendly_err
                     task.model_usage = usage_payload
+                    if task.workflow_state:
+                        wf_copy = dict(task.workflow_state)
+                        wf_copy["model_calls"] = used_calls
+                        task.workflow_state = wf_copy
                     task.completed_at = completed_at
                     task.duration_seconds = total_dur
+                    can_resume = bool(has_draft and not budget_hit)
                     if has_draft:
                         task.verification_result = {
                             "passed": False,
                             "status": "unverified",
-                            "can_resume": True,
+                            "can_resume": can_resume,
                             "issues": [friendly_err],
                             "verification_limitations": [
-                                "Verification failed due to temporary API unavailability; draft remains unverified."
+                                (
+                                    "Per-task model call cap reached; resume disabled."
+                                    if budget_hit
+                                    else "Verification failed due to temporary API unavailability; draft remains unverified."
+                                )
                             ],
-                            "summary": "Unverified draft preserved. Retry verification when Gemini recovers.",
+                            "summary": (
+                                "Unverified draft preserved; per-task model call limit reached."
+                                if budget_hit
+                                else "Unverified draft preserved. Retry verification when Gemini recovers."
+                            ),
                         }
                     for ag in task.agent_executions:
                         if ag.status in {"pending", "running"}:
                             ag.status = "idle"
                             ag.message = "Halted due to upstream error"
                     _record_analytics_snapshot(db, task)
-                    can_resume = has_draft
                 else:
                     friendly_err = raw_err
                     can_resume = False
@@ -924,7 +944,7 @@ class LiveLangGraphExecutor:
 
         usage_payload = {
             "model": model_name,
-            "model_calls": final_state.get("model_calls", 0),
+            "model_calls": max(int(final_state.get("model_calls", 0) or 0), budget.used),
             "prompt_tokens": final_state.get("prompt_tokens", 0),
             "candidates_tokens": final_state.get("candidates_tokens", 0),
             "total_tokens": final_state.get("total_tokens", 0),
@@ -1110,6 +1130,7 @@ class LiveLangGraphExecutor:
             )
 
     async def _execute_resume_verification(self, task_id: str, cancel_event: asyncio.Event) -> None:
+        settings = get_settings()
         started_at = utc_now()
         try:
             with db_session_scope() as db:
@@ -1117,6 +1138,10 @@ class LiveLangGraphExecutor:
                 if not task or not task.workflow_state:
                     return
                 saved = dict(task.workflow_state)
+                prior_calls = max(
+                    int(saved.get("model_calls", 0) or 0),
+                    int((task.model_usage or {}).get("model_calls", 0) or 0),
+                )
                 task.status = "running"
                 task.error_message = None
                 task.progress = 84
@@ -1139,6 +1164,8 @@ class LiveLangGraphExecutor:
 
             resume_state: AgentState = {
                 **saved,  # type: ignore[typeddict-item]
+                "model_calls": prior_calls,
+                "max_model_calls": settings.max_model_calls_per_task,
                 "needs_revision": False,
                 "cancelled": False,
                 "error_message": None,
@@ -1160,6 +1187,7 @@ class LiveLangGraphExecutor:
             )
 
     async def _execute_resume_after_approval(self, task_id: str, cancel_event: asyncio.Event) -> None:
+        settings = get_settings()
         started_at = utc_now()
         try:
             with db_session_scope() as db:
@@ -1167,6 +1195,10 @@ class LiveLangGraphExecutor:
                 if not task or not task.workflow_state:
                     return
                 saved = dict(task.workflow_state)
+                prior_calls = max(
+                    int(saved.get("model_calls", 0) or 0),
+                    int((task.model_usage or {}).get("model_calls", 0) or 0),
+                )
                 task.status = "running"
                 task.error_message = None
 
@@ -1190,6 +1222,8 @@ class LiveLangGraphExecutor:
 
             resume_state: AgentState = {
                 **saved,  # type: ignore[typeddict-item]
+                "model_calls": prior_calls,
+                "max_model_calls": settings.max_model_calls_per_task,
                 "approval_granted": True,
                 "requires_approval_pause": False,
                 "cancelled": False,

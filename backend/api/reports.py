@@ -70,6 +70,7 @@ def get_chart_image(
 @router.get("/{report_id}/download")
 def download_report(
     report_id: str,
+    inline: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
@@ -96,9 +97,19 @@ def download_report(
         )
 
     media_type = MEDIA_TYPES[ext]
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+    }
+    disposition = "attachment"
+    if inline and ext == ".pdf":
+        disposition = "inline"
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+
     return FileResponse(
         path=str(file_path),
         filename=row.file_name,
         media_type=media_type,
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+        content_disposition_type=disposition,
+        headers=headers,
     )

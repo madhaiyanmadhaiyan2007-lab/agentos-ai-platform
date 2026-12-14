@@ -75,7 +75,8 @@ async def run_research_agent(state: AgentState) -> Tuple[ResearchOutput, TokenUs
         f"{wrap_untrusted_text('untrusted_input', state['instruction'], max_len=4000)}"
         f"{attachment_info}"
         f"{sources_block}\n\n"
-        "Organize findings clearly, citing ONLY real URLs present in <untrusted_external_sources>."
+        "Organize findings clearly, citing ONLY real URLs present in <untrusted_external_sources>. "
+        "For conceptual, software engineering, or educational topics, provide thorough technical context and concrete examples in model_knowledge_notes."
     )
 
     output, usage, model = await gemini_service.generate_structured(
@@ -83,6 +84,6 @@ async def run_research_agent(state: AgentState) -> Tuple[ResearchOutput, TokenUs
         user_prompt=prompt,
         schema_cls=ResearchOutput,
         temperature=0.2,
-        max_output_tokens=1200,
+        max_output_tokens=1600,
     )
     return output, usage, model, sources
