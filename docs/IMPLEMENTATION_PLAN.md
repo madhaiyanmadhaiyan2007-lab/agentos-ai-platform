@@ -8,7 +8,7 @@
 ## 1. Environment Inspection & Prerequisites
 
 ### Detected Environment
-- **Workspace:** `d:\downloads\AgentOS` (initialized empty)
+- **Workspace:** `./AgentOS` (repository root)
 - **Python:** `3.13.2` (`pip 24.3.1`, `venv` available)
 - **Node.js:** `v26.15.0`
 - **npm:** `11.21.3` (Note: On this machine, `C:\Program Files\nodejs\node_modules\npm\bin` precedes `C:\Program Files\nodejs\` in `PATH`, causing bare `npm` in PowerShell to invoke the broken `npm.ps1` shim. Invoking `C:\Program Files\nodejs\npm.cmd` works reliably; user should place `C:\Program Files\nodejs\` before `...\npm\bin` in Windows PATH for convenience.)

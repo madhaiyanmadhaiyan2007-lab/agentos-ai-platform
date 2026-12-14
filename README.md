@@ -4,7 +4,7 @@
 
 **Autonomous Multi-Agent AI Orchestration · Model Context Protocol (`MCP`) · Human-in-the-Loop Governance · Deterministic Analytics**
 
-[![AgentOS CI](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-multi-agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-multi-agent-platform/actions/workflows/ci.yml)
+[![AgentOS CI](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-ai-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-ai-platform/actions/workflows/ci.yml)
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-Orchestration-6D28D9?style=flat-square)
@@ -14,8 +14,6 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![SQLite & Redis](https://img.shields.io/badge/SQLite%20WAL%20%7C%20Redis-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![Docker Ready](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)
-
-> *Note: Because this repository is currently private, the CI status badge renders when signed into GitHub with repository access.*
 
 </div>
 
@@ -168,8 +166,10 @@ AgentOS/
 
 ## Installation & Quickstart
 
-### 1. Configure Environment
+### 1. Clone & Configure Environment
 ```bash
+git clone https://github.com/madhaiyanmadhaiyan2007-lab/agentos-ai-platform.git
+cd agentos-ai-platform
 cp .env.example .env
 # Optional for Live AI + MCP: set GEMINI_API_KEY, DEMO_MODE=false, and MCP_ENABLED=true
 ```
