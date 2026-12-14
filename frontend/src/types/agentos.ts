@@ -21,6 +21,8 @@ export interface AuthStatus {
   oidc_enabled: boolean;
   oidc_issuer: string;
   oidc_client_id: string;
+  demo_viewer_enabled?: boolean;
+  demo_viewer_email?: string;
 }
 
 export interface AppSettingItem {

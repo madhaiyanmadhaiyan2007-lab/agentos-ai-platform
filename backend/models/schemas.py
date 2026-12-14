@@ -381,6 +381,8 @@ class AuthStatusResponse(BaseModel):
     oidc_enabled: bool
     oidc_issuer: str = ""
     oidc_client_id: str = ""
+    demo_viewer_enabled: bool = False
+    demo_viewer_email: str = ""
 
 
 class SettingOut(BaseModel):

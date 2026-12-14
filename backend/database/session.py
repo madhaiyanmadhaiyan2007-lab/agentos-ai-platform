@@ -19,24 +19,27 @@ class Base(DeclarativeBase):
 
 
 def resolve_database_url(raw_url: str | None = None) -> str:
-    """Resolve relative sqlite:/// URLs anchored to the backend directory."""
-    url = raw_url or get_settings().database_url
-    if url.startswith("sqlite:///./"):
+    """Resolve sqlite:/// and postgresql:// URLs safely (normalizing Neon/Render URLs for psycopg)."""
+    url = (raw_url or get_settings().database_url).strip()
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgres://")
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+    elif url.startswith("sqlite:///./"):
         rel = url.removeprefix("sqlite:///./")
         abs_path = (BACKEND_DIR / rel).resolve()
         abs_path.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{abs_path.as_posix()}"
-    if url.startswith("sqlite:///") and not url.startswith("sqlite:///:memory:"):
+    elif url.startswith("sqlite:///") and not url.startswith("sqlite:///:memory:"):
         raw_path = url.removeprefix("sqlite:///")
         Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
     return url
 
 
 def _build_engine(db_url: str) -> Engine:
-    connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
-    eng = create_engine(db_url, connect_args=connect_args, future=True)
-
     if db_url.startswith("sqlite"):
+        eng = create_engine(db_url, connect_args={"check_same_thread": False}, future=True)
+
         @event.listens_for(eng, "connect")
         def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
             cursor = dbapi_connection.cursor()
@@ -46,7 +49,17 @@ def _build_engine(db_url: str) -> Engine:
             cursor.execute("PRAGMA busy_timeout=5000;")
             cursor.close()
 
-    return eng
+        return eng
+
+    # Managed PostgreSQL (e.g. Neon serverless scale-to-zero): enable pre-ping and bounded pooling.
+    return create_engine(
+        db_url,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        pool_size=5,
+        max_overflow=5,
+        future=True,
+    )
 
 
 engine: Engine = _build_engine(resolve_database_url())

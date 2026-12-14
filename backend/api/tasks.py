@@ -526,15 +526,17 @@ async def stream_task_events(
                     )
                     return
 
+            keepalive_sec = max(1.0, float(get_settings().sse_keepalive_seconds or 15.0))
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    item = await asyncio.wait_for(queue.get(), timeout=keepalive_sec)
                     yield _format_sse(item["event"], item["data"])
                     if item["event"] in {"completed", "failed", "cancelled"}:
                         break
                 except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
                     yield _format_sse("ping", {"task_id": task_id})
         finally:
             event_bus.unsubscribe(task_id, queue)

@@ -75,3 +75,6 @@ jobs:
 
       - name: Build backend & frontend images
         run: docker compose build
+
+      - name: Build unified single-origin production image
+        run: docker build -t agentos-unified-smoke:ci -f Dockerfile .

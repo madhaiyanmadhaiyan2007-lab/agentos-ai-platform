@@ -55,12 +55,27 @@ class Settings(BaseSettings):
     mcp_tool_timeout_seconds: int = 30
     mcp_allowed_servers: str = "agentos_tools,filesystem,web_search"
 
+    # Deployment profile & proxy/static settings
+    deployment_profile: str = "standard"  # standard | render_free | lightweight
+    trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = 1
+    sse_keepalive_seconds: float = 15.0
+    static_frontend_dir: str = ""
+
     # Security & Rate Limiting
     rate_limit_enabled: bool = True
     rate_limit_requests_per_minute: int = 180
     rate_limit_write_requests_per_minute: int = 45
     max_json_body_bytes: int = 1_048_576
     redis_url: str = ""
+
+    # Restricted Portfolio Demo Viewer & Optional Admin Bootstrap (env-only, never hardcoded)
+    demo_viewer_enabled: bool = False
+    demo_viewer_email: str = "recruiter-demo@agentos.local"
+    demo_viewer_password: str = ""
+    demo_viewer_tenant_id: str = "recruiter-demo"
+    admin_bootstrap_email: str = ""
+    admin_bootstrap_password: str = ""
 
     # Authentication & Authorization (JWT / OIDC)
     auth_jwt_secret: str = ""
@@ -101,6 +116,18 @@ class Settings(BaseSettings):
         if self.demo_mode:
             return True
         return not self.has_gemini_key
+
+    @property
+    def is_lightweight_profile(self) -> bool:
+        """Return True when running under a constrained 512 MB cloud deployment profile."""
+        return (self.deployment_profile or "").strip().lower() in {"render_free", "lightweight"}
+
+    @property
+    def effective_mcp_enabled(self) -> bool:
+        """Disable external MCP child process in lightweight 512 MB profile; preserve locally."""
+        if self.is_lightweight_profile:
+            return False
+        return bool(self.mcp_enabled)
 
 
 @lru_cache

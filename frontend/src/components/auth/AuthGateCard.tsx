@@ -81,6 +81,16 @@ export const AuthGateCard: React.FC = () => {
           </p>
         </div>
 
+        {!needsBootstrap && authStatus?.demo_viewer_enabled && authStatus.demo_viewer_email && (
+          <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-100 leading-relaxed">
+            <span className="font-semibold text-cyan-300">Restricted Portfolio Demo:</span> Use read-only viewer{" "}
+            <code className="rounded bg-slate-900/80 px-1.5 py-0.5 font-mono text-[11px] text-cyan-200">
+              {authStatus.demo_viewer_email}
+            </code>{" "}
+            with the portfolio demo password. Public self-registration and writes are disabled.
+          </div>
+        )}
+
         {!needsBootstrap && (allowSignup || oidcEnabled) && (
           <div className="flex gap-1.5 rounded-xl border border-slate-800 bg-[#080B16]/80 p-1 text-xs">
             <button
@@ -147,7 +157,7 @@ export const AuthGateCard: React.FC = () => {
                     required
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Madhaiyan"
+                    placeholder="Alex Rivera"
                     className="w-full rounded-xl border border-slate-700/80 bg-[#080B16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-violet-500 focus:outline-none"
                   />
                 </div>

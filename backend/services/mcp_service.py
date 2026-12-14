@@ -229,7 +229,12 @@ class MCPClientService:
     def get_status(self) -> Dict[str, Any]:
         settings = get_settings()
         allowed_servers = [s.strip() for s in settings.mcp_allowed_servers.split(",") if s.strip()]
-        if not settings.mcp_enabled:
+        if not settings.effective_mcp_enabled:
+            note = (
+                "Lightweight 512 MB cloud profile active; external MCP subprocess disabled and tools run via allowlisted local execution."
+                if settings.is_lightweight_profile
+                else "MCP_ENABLED=false; tools run directly via local allowlisted fallback."
+            )
             return {
                 "enabled": False,
                 "connected": False,
@@ -243,7 +248,7 @@ class MCPClientService:
                 "last_latency_ms": self._state.last_latency_ms,
                 "last_error": None,
                 "fallback_active": True,
-                "note": "MCP_ENABLED=false; tools run directly via local allowlisted fallback.",
+                "note": note,
             }
         return {
             "enabled": True,
@@ -268,7 +273,7 @@ class MCPClientService:
     async def discover_tools(self, *, timeout_seconds: float = 20.0) -> Dict[str, Any]:
         """Connect to the configured MCP server, initialize session, and discover tool schemas."""
         settings = get_settings()
-        if not settings.mcp_enabled:
+        if not settings.effective_mcp_enabled:
             if self._is_managed_on_current_loop():
                 async with self._get_lock():
                     await self._close_persistent_session()
@@ -346,7 +351,7 @@ class MCPClientService:
     ) -> tuple[Dict[str, Any], int]:
         """Invoke a discovered/allowlisted MCP tool via ClientSession.call_tool."""
         settings = get_settings()
-        if not settings.mcp_enabled:
+        if not settings.effective_mcp_enabled:
             raise MCPUnavailableError("MCP is disabled (MCP_ENABLED=false).")
 
         allowed_groups = MCP_TOOL_ALLOWED_SERVER_GROUPS.get(tool_name)

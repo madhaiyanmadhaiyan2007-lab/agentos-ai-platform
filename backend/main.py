@@ -1,10 +1,12 @@
 """FastAPI entry point for AgentOS backend."""
 
 from contextlib import asynccontextmanager
+import ipaddress
+from pathlib import Path
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.agents import router as agents_router
@@ -18,6 +20,7 @@ from api.tasks import router as tasks_router
 from api.uploads import router as uploads_router
 from config import get_settings
 from database.session import init_db
+from services.demo_seed import ensure_cloud_accounts_and_demo_data
 from services.logging_config import logger
 from services.mcp_service import mcp_service
 from services.security import rate_limiter, redact_secrets
@@ -27,18 +30,20 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize SQLite schema, default settings, rate limiter, and initial MCP discovery on startup."""
+    """Initialize database schema, optional demo workspace, rate limiter, and MCP on startup."""
     init_db()
+    await ensure_cloud_accounts_and_demo_data()
     rate_limiter.reset()
     active_settings = get_settings()
     mcp_service.enter_managed_lifecycle()
     try:
-        if active_settings.mcp_enabled:
+        if active_settings.effective_mcp_enabled:
             await mcp_service.discover_tools(timeout_seconds=20.0)
         logger.info(
-            "AgentOS backend initialized (mode=%s, mcp_enabled=%s)",
+            "AgentOS backend initialized (mode=%s, profile=%s, mcp_enabled=%s)",
             "demo" if active_settings.is_demo_mode else "live",
-            active_settings.mcp_enabled,
+            active_settings.deployment_profile,
+            active_settings.effective_mcp_enabled,
         )
         yield
     finally:
@@ -95,6 +100,37 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _resolve_rate_limit_client_ip(request: Request, active_settings) -> str:
+    """Resolve client IP without trusting spoofable forwarding headers by default."""
+    direct_ip = request.client.host if request.client else "unknown"
+    if not getattr(active_settings, "trust_proxy_headers", False):
+        return direct_ip
+
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        candidates: list[str] = []
+        for raw_part in xff.split(","):
+            candidate = raw_part.strip()
+            if not candidate:
+                continue
+            try:
+                candidates.append(str(ipaddress.ip_address(candidate)))
+            except ValueError:
+                continue
+        if candidates:
+            hops = max(1, int(getattr(active_settings, "trusted_proxy_hops", 1)))
+            idx = max(0, len(candidates) - hops)
+            return candidates[idx]
+
+    x_real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if x_real_ip:
+        try:
+            return str(ipaddress.ip_address(x_real_ip))
+        except ValueError:
+            pass
+    return direct_ip
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Configurable sliding-window rate limiter protecting API endpoints."""
 
@@ -106,10 +142,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             or request.method == "OPTIONS"
             or path in {"/", "/api/health"}
             or path.endswith("/events")
+            or (not path.startswith("/api/"))
         ):
             return await call_next(request)
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _resolve_rate_limit_client_ip(request, active_settings)
         is_write = request.method in {"POST", "PUT", "PATCH", "DELETE"}
         bucket = "write" if is_write else "read"
         limit = (
@@ -180,13 +217,57 @@ app.include_router(uploads_router)
 app.include_router(reports_router)
 
 
+def _get_static_frontend_root() -> Path | None:
+    raw = (get_settings().static_frontend_dir or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).resolve()
+    if candidate.is_dir() and (candidate / "index.html").is_file():
+        return candidate
+    return None
+
+
 @app.get("/")
-def root() -> dict:
-    """Root metadata endpoint."""
+def root():
+    """Serve unified SPA index when configured; otherwise return API metadata."""
+    static_root = _get_static_frontend_root()
+    if static_root is not None:
+        return FileResponse(static_root / "index.html")
+    active = get_settings()
     return {
-        "name": settings.app_name,
+        "name": active.app_name,
         "version": "0.3.0",
-        "mode": "demo" if settings.is_demo_mode else "live",
+        "mode": "demo" if active.is_demo_mode else "live",
         "docs": "/docs",
         "health": "/api/health",
     }
+
+
+@app.get("/{full_path:path}")
+def spa_static_fallback(full_path: str):
+    """Serve built frontend static assets and SPA routes under unified container mode."""
+    static_root = _get_static_frontend_root()
+    if static_root is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    cleaned = full_path.lstrip("/")
+    if (
+        cleaned == "api"
+        or cleaned.startswith("api/")
+        or cleaned in {"docs", "openapi.json", "redoc"}
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    target = (static_root / cleaned).resolve()
+    if not target.is_relative_to(static_root):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid asset path")
+
+    if cleaned and target.is_file():
+        headers = (
+            {"Cache-Control": "public, max-age=604800, immutable"}
+            if cleaned.startswith("assets/")
+            else {}
+        )
+        return FileResponse(target, headers=headers)
+
+    return FileResponse(static_root / "index.html")

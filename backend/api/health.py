@@ -32,6 +32,6 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
         gemini_configured=settings.has_gemini_key,
         gemini_model=settings.gemini_model,
         langgraph_enabled=True,
-        mcp_enabled=settings.mcp_enabled,
+        mcp_enabled=settings.effective_mcp_enabled,
         timestamp=datetime.now(timezone.utc),
     )

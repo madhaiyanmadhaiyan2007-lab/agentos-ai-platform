@@ -43,3 +43,26 @@ Before exposing AgentOS publicly:
 2. Keep `proxy_buffering off;` and `proxy_read_timeout 3600s;` for `/api/` so real-time SSE streams do not stall.
 3. Set `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, and `AUTH_ALLOW_SELF_REGISTRATION=false` (or configure OIDC JWKS).
 4. Always back up `backend/data/agentos.db` before schema upgrades using SQLite's online backup API.
+
+---
+
+## 4. Render Free Web Service + Neon PostgreSQL (Zero-Cost Unified Deployment)
+
+AgentOS includes a unified root [Dockerfile](../Dockerfile), [render.yaml](../render.yaml), and [.env.render.example](../.env.render.example) that serve both the built React SPA and FastAPI backend under a single HTTPS origin (`HttpOnly; SameSite=Lax` cookies and same-origin SSE streaming work natively).
+
+1. **Provision Neon PostgreSQL (Free Tier):**
+   - Create a project on Neon (`1 GB` free storage) and copy the pooled `postgresql://...?sslmode=require` connection string (`backend/database/session.py` automatically normalizes `postgres://`/`postgresql://` to `postgresql+psycopg://` with `pool_pre_ping=True`).
+2. **Create Render Web Service (Docker, `Free` Plan):**
+   - Connect the public repository using `render.yaml` or root `Dockerfile`. Render automatically injects `$PORT`.
+3. **Set Required Environment Secrets in Render Dashboard (never commit real values):**
+   - `DATABASE_URL=<Neon connection string>`
+   - `CORS_ORIGINS=https://<your-service>.onrender.com`
+   - `AUTH_JWT_SECRET=<48+ char random secret>`
+   - `DEPLOYMENT_PROFILE=render_free` (enforces `effective_mcp_enabled=false` to stay comfortably within Render's `512 MB` RAM limit while keeping full MCP `stdio` enabled locally)
+   - `DEMO_MODE=true` (safe deterministic portfolio execution with zero Gemini API spend)
+   - `AUTH_ALLOW_SELF_REGISTRATION=false`, `TRUST_PROXY_HEADERS=true`, `AUTH_COOKIE_SECURE=true`
+   - `DEMO_VIEWER_ENABLED=true`, `DEMO_VIEWER_EMAIL=recruiter-demo@agentos.local`, `DEMO_VIEWER_PASSWORD=<strong demo password>`
+   - `ADMIN_BOOTSTRAP_EMAIL` & `ADMIN_BOOTSTRAP_PASSWORD` (pre-seeds the private Admin account so unauthenticated visitors cannot register as first Admin)
+4. **Free-Tier Operational Caveats:**
+   - **Sleep & Cold Starts:** Render Free spins down after `15` minutes of inactivity (`30–50s` cold wake); `/api/health` serves as the health check, and SSE streams emit `15s` keepalives (`: keepalive` + `ping`).
+   - **Ephemeral Container Disk:** Render restarts clear `/app/backend/outputs`, while startup seeding automatically regenerates the isolated `recruiter-demo` PDF, Excel `.xlsx`, and Matplotlib chart files.

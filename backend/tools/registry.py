@@ -173,7 +173,7 @@ class ToolRegistry:
                     )
                 raise ToolExecutionError(err_msg)
 
-        should_use_mcp = (settings.mcp_enabled if use_mcp is None else use_mcp) and tool.mcp_exposed
+        should_use_mcp = (settings.effective_mcp_enabled if use_mcp is None else use_mcp) and tool.mcp_exposed
         planned_transport = "mcp_stdio" if should_use_mcp else "local_fallback"
 
         if hook is not None:

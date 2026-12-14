@@ -87,6 +87,8 @@ def auth_status(db: Session = Depends(get_db)) -> AuthStatusResponse:
         oidc_enabled=settings.auth_oidc_enabled,
         oidc_issuer=settings.auth_oidc_issuer if settings.auth_oidc_enabled else "",
         oidc_client_id=settings.auth_oidc_client_id if settings.auth_oidc_enabled else "",
+        demo_viewer_enabled=settings.demo_viewer_enabled,
+        demo_viewer_email=settings.demo_viewer_email if settings.demo_viewer_enabled else "",
     )
 
 
@@ -99,7 +101,9 @@ def register_user(
     """Create initial Admin user (when empty) or register a new Operator account."""
     settings = get_settings()
     has_users = db.query(User.id).first() is not None
-    if has_users and not settings.auth_allow_self_registration:
+    if not settings.auth_allow_self_registration and (
+        has_users or settings.app_env.lower() == "production"
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Self-registration is disabled; contact an administrator.",
