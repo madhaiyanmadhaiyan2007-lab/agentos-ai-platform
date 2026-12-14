@@ -4,6 +4,7 @@
 
 **Autonomous Multi-Agent AI Orchestration · Model Context Protocol (`MCP`) · Human-in-the-Loop Governance · Deterministic Analytics**
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-agentos--ai--platform-10B981?style=flat-square&logo=render&logoColor=white)](https://agentos-ai-platform.onrender.com)
 [![AgentOS CI](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-ai-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/madhaiyanmadhaiyan2007-lab/agentos-ai-platform/actions/workflows/ci.yml)
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
@@ -12,8 +13,10 @@
 ![MCP stdio](https://img.shields.io/badge/MCP-stdio%20Server-0EA5E9?style=flat-square)
 ![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![SQLite & Redis](https://img.shields.io/badge/SQLite%20WAL%20%7C%20Redis-003B57?style=flat-square&logo=sqlite&logoColor=white)
-![Docker Ready](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)
+![Neon Postgres & SQLite](https://img.shields.io/badge/Neon%20PostgreSQL%20%7C%20SQLite-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+![Docker & Render](https://img.shields.io/badge/Docker%20%7C%20Render-2496ED?style=flat-square&logo=docker&logoColor=white)
+
+**Live Portfolio Deployment:** [https://agentos-ai-platform.onrender.com](https://agentos-ai-platform.onrender.com)
 
 </div>
 
@@ -33,6 +36,31 @@
 
 ---
 
+## Live Portfolio Demo
+
+- **Live URL:** [https://agentos-ai-platform.onrender.com](https://agentos-ai-platform.onrender.com)
+- **Architecture:** Single-origin unified Docker container (React 18 SPA + FastAPI) running on **Render Free Web Service** backed by **Neon Serverless PostgreSQL**, with CI/CD automated via GitHub Actions.
+
+### Restricted Read-Only Recruiter Access
+1. Open **[https://agentos-ai-platform.onrender.com](https://agentos-ai-platform.onrender.com)** and click **Launch Dashboard**.
+2. Sign in with the read-only demo email **`recruiter-demo@agentos.local`** and the demo viewer password provided on your resume / portfolio note *(credentials are injected strictly via cloud environment variables and never stored in Git)*.
+3. **Explore Pre-Seeded Synthetic Deliverables (`recruiter-demo` tenant):**
+   - **Data Analysis (`DEMO-PORTFOLIO-SALES`):** Deterministic Pandas sales summary, Matplotlib visualizations, ReportLab PDF, and formula-sanitized OpenPyXL `.xlsx` downloads.
+   - **Architecture Research (`DEMO-PORTFOLIO-RESEARCH`):** Multi-agent workflow graph, tool execution telemetry, and verified PDF brief.
+   - **HITL Showcase (`DEMO-PORTFOLIO-HITL`):** Paused Human-in-the-Loop checkpoint visible in **Approval Center**.
+4. **Enforced Security Boundaries:** Public self-registration is disabled (`403 Forbidden`), all `recruiter-demo` records are tenant-isolated from administrative workspaces, and write, upload, approval-decision, discovery, and admin endpoints block `viewer` requests with `403 Forbidden`.
+
+### Deterministic Demo Mode vs. Live Gemini AI Mode
+
+| Mode | Where Active | Capabilities & Cost Profile |
+| :--- | :--- | :--- |
+| **Deterministic Demo Mode (`DEMO_MODE=true`)** | Public Render deployment | Zero Gemini API key or external LLM cost; runs under the lightweight `render_free` profile (`MCP_ENABLED=false`, `~242 MB` steady RSS) while serving full UI analytics, charts, PDF/Excel exports, auth, RBAC, and HITL governance. |
+| **Live AI + MCP Mode (`DEMO_MODE=false`)** | Local / Docker Compose with `GEMINI_API_KEY` | Live 5-agent **LangGraph** routing powered by **Google Gemini** (`Retry-After` backoff), persistent **`mcp` stdio** subprocess (`agentos-mcp-server`), SSRF-guarded web research, and dynamic task execution. |
+
+> **Render Free-Tier Note:** Render's free plan spins down after `15` minutes of inactivity, so the first visit after an idle window takes ~`30–50` seconds for a cold start. Container disks are also ephemeral across restarts; Neon PostgreSQL preserves workspace accounts/records while startup seeding automatically regenerates demo PDF, Excel, and chart files.
+
+---
+
 ## Key Features & Technical Highlights
 
 - **Conditional 5-Agent LangGraph Orchestration:** `Planner → Research → Analysis → Executor → Verifier` with shared `AgentState`, conditional edge routing (skipping unused agents to cut latency and token cost), bounded revision loops, and exponential-backoff `Retry-After` recovery on transient Gemini `429`/`503` responses.
@@ -45,7 +73,8 @@
 - **Defense-in-Depth Security & Auth Architecture:**
   - **Auth & RBAC:** `PBKDF2-SHA256` (`310,000` iterations) local accounts + OIDC `RS256`/`ES256` JWKS verification, `HttpOnly` `SameSite=Lax` cookies + Bearer JWTs, JTI logout revocation, `Admin` / `Operator` / `Viewer` RBAC, and strict cross-tenant / owner IDOR enforcement (`assert_resource_access`).
   - **Guards:** SSRF IPv4/IPv6 + URL-credential filtering (`web_search`), delimiter-escaped untrusted content wrappers (`<untrusted_input>`, `<untrusted_external_sources>`), magic/NUL-byte upload inspection, `X-Content-Type-Options` / `X-Frame-Options` headers, request body limits, and Redis-backed sliding-window rate limiting (with in-memory fallback).
-- **Real-Time Observability & Route-Split Dark UI:** Live SSE streaming (`/api/tasks/{id}/events`) with atomic sticky lifecycle replay, interactive `@xyflow/react` workflow DAG, `React.lazy` route splitting, and clear Demo vs. Live execution labeling.
+- **Real-Time Observability & Route-Split Dark UI:** Live SSE streaming (`/api/tasks/{id}/events`) with atomic sticky lifecycle replay & `15s` keepalives, interactive `@xyflow/react` workflow DAG, `React.lazy` route splitting, and clear Demo vs. Live execution labeling.
+- **Unified PaaS & CI/CD Delivery:** Multi-stage root [Dockerfile](Dockerfile) + [render.yaml](render.yaml) deploy React + FastAPI under a single HTTPS origin on Render + Neon PostgreSQL (`postgresql+psycopg` with `pool_pre_ping`), validated on every push by GitHub Actions CI (`pytest`, `tsc`, `vite build`, `npm audit`, Docker Compose, and unified image builds).
 
 ---
 
@@ -157,10 +186,10 @@ AgentOS/
 | Layer | Technologies |
 | :--- | :--- |
 | **Frontend** | React 18, TypeScript 5.6, Vite 6, Tailwind CSS, Framer Motion, Lucide React, Recharts, `@xyflow/react`, Three.js (`@react-three/fiber`) |
-| **Backend** | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2.x, SQLite (WAL), PyJWT (`HS256` & OIDC `RS256` JWKS), Redis 7 (optional) |
+| **Backend** | Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2.x, Neon PostgreSQL (`psycopg` v3), SQLite (WAL), PyJWT (`HS256` & OIDC `RS256` JWKS), Redis 7 (optional) |
 | **AI & Protocol** | LangGraph, Google Gemini (`google-genai`), Model Context Protocol (`mcp` SDK `stdio` transport) |
 | **Data & Exports** | Pandas, NumPy, Matplotlib, ReportLab, OpenPyXL, PyPDF, `ddgs` / Tavily / Serper |
-| **Deployment & CI** | Multi-stage Dockerfiles, Docker Compose, Nginx TLS reverse proxy, GitHub Actions CI |
+| **Deployment & CI** | Unified root `Dockerfile`, multi-stage Compose Dockerfiles, Render Blueprint (`render.yaml`), Nginx TLS proxy, GitHub Actions CI/CD |
 
 ---
 
@@ -209,14 +238,14 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for HTTPS reverse-proxy setup ([dep
 
 ---
 
-## Implemented Status vs. Pending Production Readiness
+## Implemented Status vs. Remaining Verification
 
-| Area | Implemented & Verified | Pending Before Public Production |
+| Area | Implemented & Verified | Remaining Checks / Future Scaling |
 | :--- | :--- | :--- |
-| **Orchestration & MCP** | 5-agent LangGraph routing, conditional skipping, `Retry-After` backoff, persistent MCP `stdio` server & fallback (`35/35` pytest tests passing locally) | — |
-| **Auth, RBAC & Multi-Tenancy** | `PBKDF2-SHA256`, `HttpOnly` JWT cookies + Bearer headers, JTI logout revocation, `Admin`/`Operator`/`Viewer` RBAC, IDOR checks, JWKS `RS256` OIDC token verification | Wire interactive SPA OAuth2 PKCE login redirects if integrating an external IdP |
-| **Security & Data Safety** | Security headers, SSRF IPv4/IPv6 blocks, formula-injection neutralization, upload validation, secret redaction, `0` high/moderate npm vulnerabilities | Verify live TLS termination via [deploy/nginx-https.conf](deploy/nginx-https.conf) on a Linux host |
-| **Infrastructure & Scaling** | Multi-stage Dockerfiles, Compose health checks, non-root backend user, Redis sliding-window rate limiter, GitHub Actions CI | Run `docker compose up -d --build` on a Docker host; migrate `DATABASE_URL` from SQLite WAL to PostgreSQL for multi-replica scaling |
+| **Orchestration & MCP** | 5-agent LangGraph conditional routing, `Retry-After` backoff, persistent MCP `stdio` server locally + `512 MB` `render_free` profile toggle (`41/41` pytest tests passing) | Live `GEMINI_API_KEY` runs remain intentionally disabled on the free public demo (`DEMO_MODE=true`) |
+| **Auth, RBAC & Multi-Tenancy** | `PBKDF2-SHA256`, `HttpOnly` JWT cookies + Bearer headers, JTI revocation, `Admin`/`Operator`/`Viewer` RBAC, cross-tenant IDOR checks, JWKS `RS256` OIDC verification, isolated `recruiter-demo` viewer & `403` registration lockdown (verified live on Render unauth + registration routes) | Direct authenticated live `Set-Cookie` (`HttpOnly; Secure; SameSite=Lax`) and authenticated `403`/tenant spot checks were not run from CLI without live passwords (verified in automated tests & interactive browser sessions); wire SPA OIDC PKCE redirects if onboarding external SSO |
+| **Security & Data Safety** | Security headers (`nosniff`, `DENY`), exact `CORS_ORIGINS` match verified live on Render, proxy-aware rightmost-hop rate limiting, SSRF guards, formula-injection neutralization, `0` npm vulnerabilities | Verify self-managed TLS termination via [deploy/nginx-https.conf](deploy/nginx-https.conf) if migrating off Render's managed HTTPS proxy |
+| **Infrastructure & CI/CD** | Unified single-origin [Dockerfile](Dockerfile) + [render.yaml](render.yaml), Neon PostgreSQL (`postgresql+psycopg`), GitHub Actions CI (backend tests, frontend build/audit, Compose + unified Docker build), live Render deployment | Upgrade beyond Render Free if eliminating `15`-minute cold-start sleep or running multi-worker Redis/PostgreSQL horizontal scaling |
 
 ---
 
@@ -256,7 +285,7 @@ All 12 screenshots below were captured from a live local **AgentOS** session in 
 
 ### Run Verification Locally
 ```powershell
-# Backend unit, integration, MCP, HITL, security & auth suite (35 tests)
+# Backend unit, integration, MCP, HITL, security, auth & cloud-readiness suite (41 tests)
 cd backend
 .\.venv\Scripts\python.exe -m pytest tests -v --tb=short
 
