@@ -7,13 +7,43 @@ from services.gemini_client import TokenUsage, gemini_service
 from services.security import wrap_untrusted_text
 from tools import tool_registry
 from tools.registry import ToolExecutionError, domain_event_var
-from workflows.state import AgentState, ExecutorOutput
+from workflows.state import AgentState, ExecutorOutput, ReportSection
+
+
+def _merge_section_code_examples(section: ReportSection) -> None:
+    """Fold structured code_examples (array of indented lines) into clean fenced Markdown."""
+    if not section.code_examples:
+        return
+    parts: List[str] = [section.content.rstrip()]
+    for ex in section.code_examples:
+        raw_lines = [str(line).rstrip("\r\n") for line in (ex.code_lines or [])]
+        while raw_lines and not raw_lines[0].strip():
+            raw_lines.pop(0)
+        while raw_lines and not raw_lines[-1].strip():
+            raw_lines.pop()
+        if not raw_lines:
+            continue
+        code_body = "\n".join(raw_lines)
+        first_sig = next((ln.strip() for ln in raw_lines if len(ln.strip()) >= 12), "")
+        if first_sig and f"```{ex.language}".lower() in section.content.lower() and first_sig in section.content:
+            continue
+        caption_line = f"\n\n**{ex.caption.strip()}**\n" if (ex.caption or "").strip() else "\n\n"
+        lang = (ex.language or "").strip() or "text"
+        parts.append(f"{caption_line}```{lang}\n{code_body}\n```")
+    section.content = "".join(parts).strip()
+    section.code_examples = []
+
 
 SYSTEM_INSTRUCTION = """You are the Executor Agent inside AgentOS.
 Rules:
 - Synthesize a comprehensive, authoritative, well-structured deliverable fulfilling the user's objective.
-- Produce a clear title, thorough executive summary, 3-6 rich structured sections (using ### subheadings where helpful, concrete examples, comparisons, and practical takeaways), and actionable recommendations/conclusions.
-- When the topic involves programming, software engineering, algorithms, data structures, or technical configuration, ALWAYS include complete, idiomatic, runnable fenced Markdown code blocks (e.g. ```java ... ``` or ```python ... ```) with clear explanatory walkthroughs.
+- Produce a clear title, thorough executive summary, 3-6 rich structured sections, and actionable recommendations/conclusions.
+- Formatting rules for each section's `content`:
+  * Always place real newline characters (`\\n`) before every subheading (`### Subheading`) and before every bullet item (`- Item`). Never put `###` headings or `- ` bullet items inline inside a paragraph sentence.
+  * Separate paragraphs, subheadings, bullet lists, and code blocks cleanly with blank lines (`\\n\\n`).
+- Code formatting rules whenever the topic involves programming, algorithms, data structures, SQL, or configuration:
+  * Prefer populating `code_examples` on each relevant `ReportSection` (`language`, `caption`, and `code_lines` where EACH element in `code_lines` is ONE individual source line preserving exact 4-space leading indentation).
+  * Whenever fenced Markdown code blocks (```java ... ```) appear inside `content`, ALWAYS emit real `\\n` line breaks after imports, `{`, `}`, `;`, and every statement with 4-space indentation—never flatten multi-statement code onto one line.
 - When <computed_dataset_metrics> are present, quote ONLY the exact numbers computed by Pandas.
 - When <verified_sources> are present, reference only those real URLs.
 - Never claim to have run shell commands or external side effects.
@@ -76,7 +106,7 @@ async def run_executor_agent(state: AgentState) -> Tuple[ExecutorOutput, TokenUs
         f"{metrics_block}"
         f"{sources_block}"
         f"{revision_block}\n\n"
-        "Generate a thorough, authoritative structured deliverable with clear headings, examples, and runnable fenced code blocks where relevant."
+        "Generate a thorough, authoritative structured deliverable with clean Markdown newlines, bullets, subheadings, and properly indented multi-line code_examples where relevant."
     )
 
     output, usage, model = await gemini_service.generate_structured(
@@ -86,6 +116,8 @@ async def run_executor_agent(state: AgentState) -> Tuple[ExecutorOutput, TokenUs
         temperature=0.2,
         max_output_tokens=3200,
     )
+    for sec in output.sections:
+        _merge_section_code_examples(sec)
 
     selected_tools = state.get("selected_tools") or []
     generated_artifacts: List[Dict[str, Any]] = []

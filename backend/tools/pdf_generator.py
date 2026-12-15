@@ -62,9 +62,9 @@ SURFACE_LIGHT = colors.HexColor("#F8FAFC")
 ROW_ALT = colors.HexColor("#F1F5F9")
 BORDER_GRAY = colors.HexColor("#CBD5E1")
 CODE_BG = colors.HexColor("#F1F5F9")
-CODE_BORDER = colors.HexColor("#94A3B8")
+CODE_BORDER = colors.HexColor("#64748B")
 TEXT_DARK = colors.HexColor("#0F172A")
-TEXT_CODE = colors.HexColor("#020617")
+TEXT_CODE = colors.HexColor("#000000")
 TEXT_MUTED = colors.HexColor("#475569")
 
 
@@ -179,11 +179,427 @@ def _normalize_code_text(raw_code: str) -> str:
     return textwrap.dedent("\n".join(lines))
 
 
-def _wrap_code_lines(raw_code: str, width: int = 82) -> List[str]:
-    """Preserve indentation and line breaks while wrapping overly wide lines cleanly."""
+_BRACE_LANGS = {
+    "java", "c", "cpp", "c++", "cc", "cxx", "cs", "csharp", "c#",
+    "javascript", "js", "jsx", "typescript", "ts", "tsx",
+    "go", "golang", "rust", "rs", "kotlin", "kt", "swift", "php", "scala", "dart", "css",
+}
+
+
+def _should_keep_inline_braces(text: str, open_idx: int) -> bool:
+    """Return True if `{ ... }` is a short single-expression/array initializer without `;` or nested `{`."""
+    n = len(text)
+    i = open_idx + 1
+    in_sq = in_dq = in_bt = False
+    esc = False
+    while i < n:
+        ch = text[i]
+        if esc:
+            esc = False
+            i += 1
+            continue
+        if (in_sq or in_dq or in_bt) and ch == "\\":
+            esc = True
+            i += 1
+            continue
+        if in_sq:
+            if ch == "'":
+                in_sq = False
+        elif in_dq:
+            if ch == '"':
+                in_dq = False
+        elif in_bt:
+            if ch == "`":
+                in_bt = False
+        else:
+            if ch == "'":
+                in_sq = True
+            elif ch == '"':
+                in_dq = True
+            elif ch == "`":
+                in_bt = True
+            elif ch in ";{\n":
+                return False
+            elif ch == "}":
+                return (i - open_idx) <= 52
+        i += 1
+    return False
+
+
+def _format_brace_code(text: str) -> str:
+    """Deterministically unflatten brace-delimited code while preserving string literals, comments, and `for(...)`."""
+    out: List[str] = []
+    indent = 0
+    paren_depth = 0
+    in_sq = in_dq = in_bt = in_line_comment = in_block_comment = False
+    esc = False
+    inline_brace_depth = 0
+    at_line_start = True
+    n = len(text)
+    i = 0
+
+    def _emit_indent() -> None:
+        nonlocal at_line_start
+        if at_line_start and indent > 0:
+            out.append("    " * indent)
+        at_line_start = False
+
+    def _newline() -> None:
+        nonlocal at_line_start
+        while out and out[-1] in (" ", "\t"):
+            out.pop()
+        if out and not out[-1].endswith("\n"):
+            out.append("\n")
+        at_line_start = True
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        if in_line_comment:
+            _emit_indent()
+            out.append(ch)
+            if ch == "\n":
+                in_line_comment = False
+                at_line_start = True
+            i += 1
+            continue
+
+        if in_block_comment:
+            _emit_indent()
+            out.append(ch)
+            if ch == "*" and nxt == "/":
+                out.append("/")
+                in_block_comment = False
+                i += 2
+                continue
+            if ch == "\n":
+                at_line_start = True
+            i += 1
+            continue
+
+        if in_sq or in_dq or in_bt:
+            _emit_indent()
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif (in_sq and ch == "'") or (in_dq and ch == '"') or (in_bt and ch == "`"):
+                in_sq = in_dq = in_bt = False
+            i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            _emit_indent()
+            out.append("//")
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            _emit_indent()
+            out.append("/*")
+            in_block_comment = True
+            i += 2
+            continue
+        if ch == "'":
+            _emit_indent()
+            out.append(ch)
+            in_sq = True
+            i += 1
+            continue
+        if ch == '"':
+            _emit_indent()
+            out.append(ch)
+            in_dq = True
+            i += 1
+            continue
+        if ch == "`":
+            _emit_indent()
+            out.append(ch)
+            in_bt = True
+            i += 1
+            continue
+
+        if ch in ("\n", "\r"):
+            if not at_line_start:
+                _newline()
+            i += 1
+            continue
+
+        if ch in (" ", "\t"):
+            if not at_line_start and out and out[-1] not in (" ", "\t", "\n"):
+                out.append(" ")
+            i += 1
+            continue
+
+        if ch == "(":
+            paren_depth += 1
+            _emit_indent()
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            _emit_indent()
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "{":
+            if inline_brace_depth > 0 or _should_keep_inline_braces(text, i):
+                inline_brace_depth += 1
+                _emit_indent()
+                if out and out[-1] not in (" ", "\n", "(", "["):
+                    out.append(" ")
+                out.append("{ ")
+                i += 1
+                continue
+            _emit_indent()
+            if out and out[-1] not in (" ", "\n", "(", "["):
+                out.append(" ")
+            out.append("{")
+            indent += 1
+            _newline()
+            i += 1
+            continue
+
+        if ch == "}":
+            if inline_brace_depth > 0:
+                inline_brace_depth -= 1
+                _emit_indent()
+                if out and out[-1] not in (" ", "\n"):
+                    out.append(" ")
+                out.append("}")
+                i += 1
+                continue
+            if not at_line_start:
+                _newline()
+            indent = max(0, indent - 1)
+            _emit_indent()
+            out.append("}")
+            # Keep `;` attached for struct/class endings like `};`
+            rest_peek = text[i + 1 :].lstrip(" \t")
+            if rest_peek.startswith(";"):
+                semi_offset = text.find(";", i + 1)
+                out.append(";")
+                i = semi_offset + 1
+                _newline()
+            elif re.match(r"^(?:else|catch|finally)\b", rest_peek):
+                out.append(" ")
+                i += 1
+            else:
+                _newline()
+                i += 1
+            continue
+
+        if ch == ";" and paren_depth == 0:
+            _emit_indent()
+            out.append(";")
+            # Preserve trailing inline `//` comment on the same line if present
+            after = text[i + 1 :]
+            if after.lstrip(" \t").startswith("//"):
+                out.append(" ")
+            else:
+                _newline()
+            i += 1
+            continue
+
+        _emit_indent()
+        out.append(ch)
+        i += 1
+
+    return "\n".join(line.rstrip() for line in "".join(out).splitlines() if line.strip() or indent == 0).strip()
+
+
+def _format_sql_code(text: str) -> str:
+    """Split flattened single-line SQL onto readable clause-aligned lines outside quotes."""
+    clause_re = re.compile(
+        r"\s+(?=(?:FROM|WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|INNER\s+JOIN|LEFT\s+JOIN|RIGHT\s+JOIN|JOIN|VALUES|SET)\b)",
+        re.IGNORECASE,
+    )
+    parts = re.split(r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")", text)
+    rebuilt: List[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            rebuilt.append(part)
+        else:
+            updated = clause_re.sub("\n    ", part)
+            updated = re.sub(r";\s*(?=\S)", ";\n", updated)
+            rebuilt.append(updated)
+    return "".join(rebuilt).strip()
+
+
+def _format_python_code(text: str) -> str:
+    """Split flattened Python on top-level `;` while preserving indentation, suites, comments, and strings."""
+    result_lines: List[str] = []
+    in_tq: Optional[str] = None
+    in_sq = in_dq = False
+    esc = False
+    paren = 0
+
+    for raw_ln in text.splitlines():
+        if in_tq is not None:
+            result_lines.append(raw_ln.rstrip())
+            # Track closing triple quote across lines
+            idx = 0
+            while idx < len(raw_ln):
+                if esc:
+                    esc = False
+                    idx += 1
+                    continue
+                if raw_ln[idx] == "\\":
+                    esc = True
+                    idx += 1
+                    continue
+                if raw_ln[idx : idx + 3] == in_tq:
+                    in_tq = None
+                    idx += 3
+                    break
+                idx += 1
+            continue
+
+        line_indent = raw_ln[: len(raw_ln) - len(raw_ln.lstrip(" \t"))]
+        body_indent = line_indent
+        buf: List[str] = []
+        in_comment = False
+        has_split = False
+        i = len(line_indent)
+        n = len(raw_ln)
+
+        while i < n:
+            ch = raw_ln[i]
+            if in_comment:
+                buf.append(ch)
+                i += 1
+                continue
+            if in_tq is not None:
+                buf.append(ch)
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif raw_ln[i : i + 3] == in_tq:
+                    buf.append(in_tq[1:])
+                    in_tq = None
+                    i += 3
+                    continue
+                i += 1
+                continue
+            if in_sq or in_dq:
+                buf.append(ch)
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif (in_sq and ch == "'") or (in_dq and ch == '"'):
+                    in_sq = in_dq = False
+                i += 1
+                continue
+
+            if raw_ln[i : i + 3] in ("'''", '"""'):
+                in_tq = raw_ln[i : i + 3]
+                buf.append(in_tq)
+                i += 3
+                continue
+            if ch == "'":
+                in_sq = True
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == '"':
+                in_dq = True
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "#":
+                in_comment = True
+                buf.append(ch)
+                i += 1
+                continue
+            if ch in "([{":
+                paren += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch in ")]}":
+                paren = max(0, paren - 1)
+                buf.append(ch)
+                i += 1
+                continue
+
+            # Handle inline compound suite header like `def f(): x = 1; return x`
+            if ch == ":" and paren == 0:
+                rest_after_colon = raw_ln[i + 1 :].strip()
+                prefix_txt = "".join(buf).lstrip()
+                is_suite_kw = bool(
+                    re.match(r"^(?:def|async\s+def|class|if|elif|else|for|async\s+for|while|try|except|finally|with|async\s+with)\b", prefix_txt)
+                )
+                if is_suite_kw and rest_after_colon and not rest_after_colon.startswith("#"):
+                    buf.append(":")
+                    result_lines.append(f"{line_indent}{''.join(buf).strip()}")
+                    buf.clear()
+                    body_indent = f"{line_indent}    "
+                    has_split = True
+                    i += 1
+                    while i < n and raw_ln[i] in (" ", "\t"):
+                        i += 1
+                    continue
+
+            if ch == ";" and paren == 0:
+                stmt = "".join(buf).strip()
+                if stmt:
+                    prefix = body_indent if has_split else line_indent
+                    result_lines.append(f"{prefix}{stmt}")
+                buf.clear()
+                has_split = True
+                i += 1
+                while i < n and raw_ln[i] in (" ", "\t"):
+                    i += 1
+                continue
+
+            buf.append(ch)
+            i += 1
+
+        tail = "".join(buf).strip() if has_split else "".join(buf).rstrip()
+        if tail or not has_split:
+            prefix = body_indent if has_split else line_indent
+            result_lines.append(f"{prefix}{tail}".rstrip())
+
+    return "\n".join(result_lines).strip()
+
+
+def _reformat_flattened_code(dedented: str, lang: str) -> str:
+    """Expand flattened single/double-line LLM code outputs while leaving normal multi-line code untouched."""
+    lines = dedented.splitlines()
+    low_lang = (lang or "").strip().lower()
+    is_brace = low_lang in _BRACE_LANGS or (not low_lang and "{" in dedented and "}" in dedented and ";" in dedented)
+    is_sql = low_lang in {"sql", "mysql", "postgres", "postgresql"}
+    is_python = low_lang in {"py", "python"}
+
+    is_flattened_brace = is_brace and (
+        (len(lines) == 1 and (dedented.count(";") >= 2 or ("{" in dedented and "}" in dedented and len(dedented) >= 48)))
+        or (len(lines) <= 3 and any(len(ln) >= 90 and ln.count(";") >= 2 for ln in lines))
+    )
+    if is_flattened_brace:
+        formatted = _format_brace_code(dedented)
+        return formatted or dedented
+
+    if is_sql and len(lines) == 1 and len(dedented) > 65:
+        return _format_sql_code(dedented)
+
+    if is_python and len(lines) <= 2 and ";" in dedented:
+        return _format_python_code(dedented)
+
+    return dedented
+
+
+def _wrap_code_lines(raw_code: str, lang: str = "", width: int = 76) -> List[str]:
+    """Preserve indentation and line breaks while unflattening collapsed lines and wrapping safely."""
     dedented = _normalize_code_text(raw_code)
     if not dedented:
         return [""]
+    dedented = _reformat_flattened_code(dedented, lang)
     wrapped: List[str] = []
     for line in dedented.splitlines():
         if len(line) <= width:
@@ -352,7 +768,7 @@ def _render_code_card(
     hdr_style: ParagraphStyle,
 ) -> List[Any]:
     """Render a fenced code block inside a high-contrast monospace card splitting cleanly across pages."""
-    lines = _wrap_code_lines(code_text, width=80)
+    lines = _wrap_code_lines(code_text, lang=lang, width=76)
     label = _format_lang_badge(lang)
     rows: List[List[Any]] = [[Paragraph(f"<b>{escape(label)}</b>", hdr_style)]]
     chunk_size = 20
@@ -365,7 +781,7 @@ def _render_code_card(
         ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
         ("BACKGROUND", (0, 1), (-1, -1), CODE_BG),
         ("BOX", (0, 0), (-1, -1), 0.9, CODE_BORDER),
-        ("LINEBEFORE", (0, 1), (0, -1), 3.0, BRAND_PURPLE),
+        ("LINEBEFORE", (0, 1), (0, -1), 3.5, BRAND_PURPLE),
         ("LEFTPADDING", (0, 0), (-1, -1), 12),
         ("RIGHTPADDING", (0, 0), (-1, -1), 12),
         ("TOPPADDING", (0, 0), (-1, 0), 6),
@@ -373,20 +789,42 @@ def _render_code_card(
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ]
     if num_chunks == 1:
-        style_cmds.extend([("TOPPADDING", (0, 1), (-1, 1), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9)])
+        style_cmds.extend([("TOPPADDING", (0, 1), (-1, 1), 10), ("BOTTOMPADDING", (0, 1), (-1, 1), 10)])
     else:
         style_cmds.extend(
             [
-                ("TOPPADDING", (0, 1), (-1, 1), 9),
+                ("TOPPADDING", (0, 1), (-1, 1), 10),
                 ("BOTTOMPADDING", (0, 1), (-1, -2), 1),
                 ("TOPPADDING", (0, 2), (-1, -1), 1),
-                ("BOTTOMPADDING", (0, -1), (-1, -1), 9),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
             ]
         )
 
     tbl = Table(rows, colWidths=[7.1 * inch], repeatRows=1)
     tbl.setStyle(TableStyle(style_cmds))
     return [Spacer(1, 5), tbl, Spacer(1, 9)]
+
+
+def _preprocess_prose_chunk(chunk: str) -> str:
+    """Split inline Markdown headings (`###`) and merged list bullets onto separate lines safely."""
+    parts = _INLINE_CODE_SPLIT_RE.split(chunk)
+    rebuilt: List[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if len(part) >= 2 and part.startswith("`") and part.endswith("`"):
+            rebuilt.append(part)
+            continue
+        # Move inline Markdown headings (`##` through `######`) onto their own lines (safe for `C#` / `#1`)
+        seg = re.sub(r"(?<=\S)\s+(?=#{2,6}\s+\S)", "\n", part)
+        # Split inline bullets merged after punctuation (`:`, `.`, `!`, `?`, `;`) or bold/code/bullet-dot markers
+        seg = re.sub(r"(?<=[:.!?;])\s+(?=[-*•]\s+\S)", "\n", seg)
+        seg = re.sub(r"(?<=\S)\s+(?=•\s+\S)", "\n", seg)
+        seg = re.sub(r"(?<=\S)\s+(?=[-*]\s+(?:\*\*[^*\n]+\*\*|`[^`\n]+`))", "\n", seg)
+        # Split inline sequential numbered items after sentence punctuation
+        seg = re.sub(r"(?<=[:.!?;])\s+(?=\d{1,2}[.)]\s+[A-Za-z`*])", "\n", seg)
+        rebuilt.append(seg)
+    return "".join(rebuilt)
 
 
 def _render_section_flowables(
@@ -409,15 +847,16 @@ def _render_section_flowables(
                 flowables.append(Paragraph(_inline_rich_p(" ".join(buf)), body_style))
                 buf.clear()
 
-        for raw_line in chunk.splitlines():
+        normalized_chunk = _preprocess_prose_chunk(chunk)
+        for raw_line in normalized_chunk.splitlines():
             line = raw_line.strip()
             if not line:
                 _flush_buf()
                 continue
-            if line.startswith(("#### ", "### ", "## ")):
+            hdr_match = re.match(r"^#{1,6}\s*(.+?)\s*#*$", line)
+            if hdr_match and not line.startswith("#include"):
                 _flush_buf()
-                heading_txt = line.lstrip("#").strip()
-                flowables.append(Paragraph(_inline_rich_p(heading_txt), h2_style))
+                flowables.append(Paragraph(_inline_rich_p(hdr_match.group(1)), h2_style))
                 continue
             if line.startswith(("- ", "* ", "• ")):
                 _flush_buf()
@@ -506,8 +945,8 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         "AgentOSCode",
         parent=styles["Code"],
         fontName="Courier",
-        fontSize=9.0,
-        leading=12.8,
+        fontSize=9.5,
+        leading=13.8,
         textColor=TEXT_CODE,
         leftIndent=0,
         rightIndent=0,

@@ -713,3 +713,95 @@ def test_verifier_records_search_limitation_and_caps_score_when_search_unavailab
         assert any("web search" in item.lower() for item in v_out.verification_limitations)
     finally:
         get_settings.cache_clear()
+
+
+
+def test_flattened_production_code_inline_headings_and_merged_bullets_repro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reproduce production PDF bugs: flattened code, raw ### markers, merged bullets, and structured code_lines."""
+    from agents.executor import _merge_section_code_examples
+    from workflows.state import CodeExample
+
+    out_dir = tmp_path / "pdf_prod_repro"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OUTPUT_DIR", out_dir.as_posix())
+    get_settings.cache_clear()
+
+    repro_sec = ReportSection(
+        heading="LinkedList Operations & Repro",
+        content=(
+            "Doubly-linked nodes support fast head/tail edits. ### Key Characteristics "
+            "- **addFirst(e)**: Constant O(1) insertion. - **get(i)**: Linear O(n) traversal. "
+            "C# also uses LinkedList<T> cleanly.\n"
+            "```java\n"
+            "import java.util.LinkedList; public class FlattenedRepro { public static void main(String[] args) { LinkedList<String> list = new LinkedList<>(); list.add(\"A\"); for (int i = 0; i < list.size(); i++) { System.out.println(\"v; \" + list.get(i)); } } }\n"
+            "```\n"
+            "```sql\n"
+            "SELECT id, status FROM tasks WHERE execution_mode = 'live' ORDER BY created_at DESC LIMIT 10;\n"
+            "```"
+        ),
+        code_examples=[
+            CodeExample(
+                language="python",
+                caption="Python Deque Equivalent",
+                code_lines=[
+                    "from collections import deque",
+                    "def build_deque(items: list[str]) -> deque[str]:",
+                    "    q = deque(items)",
+                    "    q.appendleft('head')",
+                    "    return q",
+                ],
+            )
+        ],
+    )
+    _merge_section_code_examples(repro_sec)
+    # Exclude=True keeps DB/API ReportSection dict strictly {"heading": str, "content": str}
+    dumped = repro_sec.model_dump()
+    assert set(dumped.keys()) == {"heading", "content"}
+    assert "```python\nfrom collections import deque" in dumped["content"]
+
+    try:
+        out = asyncio.run(
+            run_pdf_report_generator(
+                PDFReportInput(
+                    task_id="AGT-PROD-REPRO",
+                    title="Production Formatting Regression Verification",
+                    objective="Ensure flattened code expands cleanly and no raw ### or merged bullets appear",
+                    category="Research",
+                    summary="Validating both generation-layer folding and ReportLab formatting.",
+                    sections=[dumped],
+                )
+            )
+        )
+        assert out.ok is True
+        pdf_path = out_dir / out.file_name
+        extracted = "\n".join(p.extract_text() or "" for p in PdfReader(str(pdf_path)).pages)
+
+        # Verify raw Markdown heading markers are stripped and bullets are separated on distinct lines
+        assert "### Key Characteristics" not in extracted
+        assert "Key Characteristics" in extracted
+        lines = [ln.strip() for ln in extracted.splitlines() if ln.strip()]
+        add_idx = next(i for i, ln in enumerate(lines) if "addFirst(e):" in ln)
+        get_idx = next(i for i, ln in enumerate(lines) if "get(i):" in ln)
+        assert get_idx == add_idx + 1
+        assert "C# also uses LinkedList<T>" in extracted
+
+        # Verify flattened Java expanded onto indented multiline statements while preserving for(...) & string ';'
+        assert "import java.util.LinkedList;\n" in extracted
+        assert "    public static void main(String[] args) {" in extracted
+        assert "for (int i = 0; i < list.size(); i++)" in extracted
+        assert 'System.out.println("v; " + list.get(i));' in extracted
+        assert "PYTHON CODE" in extracted
+        assert "SQL CODE" in extracted
+
+        # Verify Python formatter preserves indentation, # comments, triple-quoted strings, and suites
+        from tools.pdf_generator import _format_python_code
+
+        py_sample = 'def demo():\n    x = """a; b"""; y = 2  # keep; comment'
+        py_formatted = _format_python_code(py_sample)
+        assert py_formatted == 'def demo():\n    x = """a; b"""\n    y = 2  # keep; comment'
+        py_inline_suite = "def f(n): total = n + 1; return total"
+        assert _format_python_code(py_inline_suite) == "def f(n):\n    total = n + 1\n    return total"
+    finally:
+        get_settings.cache_clear()

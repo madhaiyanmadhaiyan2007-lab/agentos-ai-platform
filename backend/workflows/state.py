@@ -49,9 +49,18 @@ class AnalysisOutput(BaseModel):
     data_observations: List[str] = Field(default_factory=list)
 
 
+class CodeExample(BaseModel):
+    """Structured code snippet preserving explicit indentation and line breaks from LLM JSON."""
+
+    language: str = Field(default="text", max_length=24)
+    caption: str = Field(default="", max_length=160)
+    code_lines: List[str] = Field(default_factory=list)
+
+
 class ReportSection(BaseModel):
     heading: str = Field(..., min_length=1, max_length=140)
     content: str = Field(..., min_length=1, max_length=6000)
+    code_examples: List[CodeExample] = Field(default_factory=list, exclude=True)
 
 
 class ExecutorOutput(BaseModel):
