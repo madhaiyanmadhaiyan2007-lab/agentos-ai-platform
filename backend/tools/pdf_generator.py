@@ -6,7 +6,7 @@ import textwrap
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
 from pydantic import BaseModel, Field
@@ -61,7 +61,10 @@ BRAND_BLUE = colors.HexColor("#0284C7")
 SURFACE_LIGHT = colors.HexColor("#F8FAFC")
 ROW_ALT = colors.HexColor("#F1F5F9")
 BORDER_GRAY = colors.HexColor("#CBD5E1")
+CODE_BG = colors.HexColor("#F1F5F9")
+CODE_BORDER = colors.HexColor("#94A3B8")
 TEXT_DARK = colors.HexColor("#0F172A")
+TEXT_CODE = colors.HexColor("#020617")
 TEXT_MUTED = colors.HexColor("#475569")
 
 
@@ -69,9 +72,79 @@ def _safe_p(text: Any) -> str:
     return escape(str(text or "")).replace("\n", "<br/>")
 
 
-_CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```")
+_KNOWN_LANG_ALIASES = {
+    "java",
+    "python",
+    "py",
+    "c",
+    "cpp",
+    "c++",
+    "cc",
+    "cxx",
+    "cs",
+    "csharp",
+    "c#",
+    "javascript",
+    "js",
+    "jsx",
+    "typescript",
+    "ts",
+    "tsx",
+    "sql",
+    "mysql",
+    "postgres",
+    "postgresql",
+    "bash",
+    "sh",
+    "shell",
+    "powershell",
+    "ps1",
+    "go",
+    "golang",
+    "rust",
+    "rs",
+    "kotlin",
+    "kt",
+    "swift",
+    "ruby",
+    "rb",
+    "php",
+    "r",
+    "scala",
+    "dart",
+    "json",
+    "yaml",
+    "yml",
+    "xml",
+    "html",
+    "css",
+    "markdown",
+    "md",
+    "text",
+    "plaintext",
+    "txt",
+}
+
+_INLINE_FENCE_PAIR_RE = re.compile(r"```[ \t]*([a-zA-Z0-9_+#.-]{0,16})[ \t]*([\s\S]*?)```")
 _INLINE_CODE_SPLIT_RE = re.compile(r"(`[^`\n]+`)")
 _BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+
+_CODE_UNICODE_TRANS = str.maketrans(
+    {
+        "\u2192": "->",
+        "\u2190": "<-",
+        "\u2194": "<->",
+        "\u21d2": "=>",
+        "\u2014": "--",
+        "\u2013": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u00a0": " ",
+        "\u200b": "",
+    }
+)
 
 
 def _inline_rich_p(text: Any) -> str:
@@ -83,7 +156,7 @@ def _inline_rich_p(text: Any) -> str:
             continue
         if len(part) >= 2 and part.startswith("`") and part.endswith("`"):
             inner = escape(part[1:-1])
-            rendered.append(f"<font name='Courier' size='9' color='#4338CA'>{inner}</font>")
+            rendered.append(f"<font name='Courier-Bold' size='9' color='#1E1B4B'>{inner}</font>")
         else:
             escaped = escape(part)
             escaped = _BOLD_RE.sub(r"<b>\1</b>", escaped)
@@ -91,10 +164,28 @@ def _inline_rich_p(text: Any) -> str:
     return "".join(rendered)
 
 
-def _wrap_code_lines(raw_code: str, width: int = 86) -> List[str]:
-    """Expand tabs and wrap overly long lines without corrupting indentation."""
+def _normalize_code_text(raw_code: str) -> str:
+    cleaned = str(raw_code or "").replace("\r\n", "\n").replace("\r", "\n")
+    if "\n" not in cleaned and "\\n" in cleaned:
+        cleaned = cleaned.replace("\\n", "\n")
+    cleaned = cleaned.expandtabs(4).translate(_CODE_UNICODE_TRANS)
+    lines = cleaned.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return ""
+    return textwrap.dedent("\n".join(lines))
+
+
+def _wrap_code_lines(raw_code: str, width: int = 82) -> List[str]:
+    """Preserve indentation and line breaks while wrapping overly wide lines cleanly."""
+    dedented = _normalize_code_text(raw_code)
+    if not dedented:
+        return [""]
     wrapped: List[str] = []
-    for line in raw_code.replace("\t", "    ").rstrip("\r\n").splitlines():
+    for line in dedented.splitlines():
         if len(line) <= width:
             wrapped.append(line)
         else:
@@ -104,11 +195,153 @@ def _wrap_code_lines(raw_code: str, width: int = 86) -> List[str]:
                 line,
                 width=width,
                 subsequent_indent=sub_indent,
+                replace_whitespace=False,
+                drop_whitespace=False,
                 break_long_words=True,
                 break_on_hyphens=False,
             )
-            wrapped.extend(chunks or [""])
+            wrapped.extend(chunk.rstrip() for chunk in chunks if chunk != "")
     return wrapped or [""]
+
+
+def _extract_lang_and_inline_head(after_ticks: str) -> Tuple[str, str]:
+    """Separate optional fence language token from any inline code on the opening fence line."""
+    stripped = after_ticks.lstrip(" \t")
+    if not stripped:
+        return "", ""
+    m = re.match(r"^([a-zA-Z0-9_+#.-]{1,16})(?:[ \t]+(.*))?$", stripped)
+    if not m:
+        return "", stripped
+    candidate = m.group(1)
+    rest = (m.group(2) or "").rstrip()
+    if candidate.lower() in _KNOWN_LANG_ALIASES or (not rest and candidate.isalpha() and len(candidate) <= 12):
+        return candidate, rest
+    return "", stripped
+
+
+def _parse_markdown_blocks(raw_content: str) -> List[Tuple[str, str, str]]:
+    """Stateful Markdown parser returning ordered tuples of ('prose'|'code', lang, text).
+
+    Handles standard fenced code blocks, spaced fences (``` java), inline single-line
+    fences (```java ... ```), inline prose+fence starts, and unclosed trailing fences
+    without mis-pairing closing backticks as opening fences.
+    """
+    text = str(raw_content or "").replace("\r\n", "\n").replace("\r", "\n")
+    if "\n" not in text and "\\n" in text:
+        text = text.replace("\\n", "\n")
+
+    blocks: List[Tuple[str, str, str]] = []
+    prose_lines: List[str] = []
+    code_lines: List[str] = []
+    in_code = False
+    code_lang = ""
+
+    def _flush_prose() -> None:
+        if prose_lines:
+            joined = "\n".join(prose_lines).strip()
+            if joined:
+                blocks.append(("prose", "", joined))
+            prose_lines.clear()
+
+    def _flush_code() -> None:
+        code_body = "\n".join(code_lines)
+        blocks.append(("code", code_lang, code_body))
+        code_lines.clear()
+
+    for line in text.splitlines():
+        if not in_code:
+            if "```" not in line:
+                prose_lines.append(line)
+                continue
+
+            # Process one or more fences appearing on this single line
+            cursor = 0
+            line_len = len(line)
+            while cursor < line_len:
+                open_idx = line.find("```", cursor)
+                if open_idx == -1:
+                    tail = line[cursor:]
+                    if tail.strip():
+                        prose_lines.append(tail)
+                    break
+
+                prefix = line[cursor:open_idx]
+                if prefix.strip():
+                    prose_lines.append(prefix.rstrip())
+
+                after_open = line[open_idx + 3 :]
+                close_rel = after_open.find("```")
+                if close_rel != -1:
+                    # Complete inline fenced block on a single line
+                    _flush_prose()
+                    inside = after_open[:close_rel]
+                    lang, first_code = _extract_lang_and_inline_head(inside)
+                    blocks.append(("code", lang, first_code or inside.strip()))
+                    cursor = open_idx + 3 + close_rel + 3
+                    continue
+
+                # Opening multi-line fenced code block
+                _flush_prose()
+                code_lang, first_code = _extract_lang_and_inline_head(after_open)
+                in_code = True
+                if first_code:
+                    code_lines.append(first_code)
+                break
+        else:
+            stripped = line.strip()
+            if stripped == "```":
+                _flush_code()
+                in_code = False
+                code_lang = ""
+            elif stripped.endswith("```") and not stripped.startswith("```"):
+                # Closing fence placed at the end of the last code line
+                idx = line.rfind("```")
+                before_close = line[:idx].rstrip()
+                if before_close:
+                    code_lines.append(before_close)
+                _flush_code()
+                in_code = False
+                code_lang = ""
+            elif stripped.startswith("```") and len(stripped) <= 20:
+                _flush_code()
+                in_code = False
+                code_lang = ""
+            else:
+                code_lines.append(line)
+
+    if in_code:
+        _flush_code()
+    _flush_prose()
+    return blocks
+
+
+def _format_lang_badge(lang: str) -> str:
+    low = (lang or "").strip().lower()
+    mapping = {
+        "py": "PYTHON",
+        "python": "PYTHON",
+        "java": "JAVA",
+        "js": "JAVASCRIPT",
+        "javascript": "JAVASCRIPT",
+        "ts": "TYPESCRIPT",
+        "typescript": "TYPESCRIPT",
+        "cpp": "C++",
+        "c++": "C++",
+        "c": "C",
+        "cs": "C#",
+        "csharp": "C#",
+        "c#": "C#",
+        "sql": "SQL",
+        "mysql": "SQL",
+        "postgres": "POSTGRESQL",
+        "postgresql": "POSTGRESQL",
+        "bash": "BASH",
+        "sh": "SHELL",
+        "go": "GO",
+        "rust": "RUST",
+    }
+    label = mapping.get(low, low.upper() if low else "")
+    return f"{label} CODE" if label else "CODE EXAMPLE"
 
 
 def _render_code_card(
@@ -118,34 +351,42 @@ def _render_code_card(
     code_style: ParagraphStyle,
     hdr_style: ParagraphStyle,
 ) -> List[Any]:
-    """Render a fenced code block inside a styled monospace card that splits cleanly across pages."""
-    lines = _wrap_code_lines(code_text, width=84)
-    label = f"{lang.upper()} CODE" if lang else "CODE EXAMPLE"
+    """Render a fenced code block inside a high-contrast monospace card splitting cleanly across pages."""
+    lines = _wrap_code_lines(code_text, width=80)
+    label = _format_lang_badge(lang)
     rows: List[List[Any]] = [[Paragraph(f"<b>{escape(label)}</b>", hdr_style)]]
-    chunk_size = 28
-    for idx in range(0, len(lines), chunk_size):
+    chunk_size = 20
+    num_chunks = max(1, (len(lines) + chunk_size - 1) // chunk_size)
+    for chunk_idx, idx in enumerate(range(0, len(lines), chunk_size)):
         chunk_text = "\n".join(lines[idx : idx + chunk_size])
         rows.append([Preformatted(chunk_text, code_style)])
 
-    tbl = Table(rows, colWidths=[7.1 * inch], repeatRows=1)
-    tbl.setStyle(
-        TableStyle(
+    style_cmds: List[Any] = [
+        ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
+        ("BACKGROUND", (0, 1), (-1, -1), CODE_BG),
+        ("BOX", (0, 0), (-1, -1), 0.9, CODE_BORDER),
+        ("LINEBEFORE", (0, 1), (0, -1), 3.0, BRAND_PURPLE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, 0), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]
+    if num_chunks == 1:
+        style_cmds.extend([("TOPPADDING", (0, 1), (-1, 1), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9)])
+    else:
+        style_cmds.extend(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
-                ("BACKGROUND", (0, 1), (-1, -1), SURFACE_LIGHT),
-                ("BOX", (0, 0), (-1, -1), 0.75, BORDER_GRAY),
-                ("LINEBEFORE", (0, 1), (0, -1), 2.5, BRAND_PURPLE),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, 0), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
-                ("TOPPADDING", (0, 1), (-1, -1), 7),
-                ("BOTTOMPADDING", (0, 1), (-1, -1), 7),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 1), (-1, 1), 9),
+                ("BOTTOMPADDING", (0, 1), (-1, -2), 1),
+                ("TOPPADDING", (0, 2), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 9),
             ]
         )
-    )
-    return [Spacer(1, 4), tbl, Spacer(1, 8)]
+
+    tbl = Table(rows, colWidths=[7.1 * inch], repeatRows=1)
+    tbl.setStyle(TableStyle(style_cmds))
+    return [Spacer(1, 5), tbl, Spacer(1, 9)]
 
 
 def _render_section_flowables(
@@ -159,8 +400,6 @@ def _render_section_flowables(
 ) -> List[Any]:
     """Parse prose, subheadings, lists, and fenced code blocks into ReportLab flowables."""
     flowables: List[Any] = []
-    pos = 0
-    raw = str(content or "")
 
     def _emit_prose(chunk: str) -> None:
         buf: List[str] = []
@@ -175,7 +414,7 @@ def _render_section_flowables(
             if not line:
                 _flush_buf()
                 continue
-            if line.startswith("### ") or line.startswith("## "):
+            if line.startswith(("#### ", "### ", "## ")):
                 _flush_buf()
                 heading_txt = line.lstrip("#").strip()
                 flowables.append(Paragraph(_inline_rich_p(heading_txt), h2_style))
@@ -184,7 +423,7 @@ def _render_section_flowables(
                 _flush_buf()
                 flowables.append(Paragraph(f"&bull;&nbsp; {_inline_rich_p(line[2:].strip())}", bullet_style))
                 continue
-            num_match = re.match(r"^(\d+)\.\s+(.*)$", line)
+            num_match = re.match(r"^(\d+)[.)]\s+(.*)$", line)
             if num_match:
                 _flush_buf()
                 flowables.append(
@@ -194,23 +433,20 @@ def _render_section_flowables(
             buf.append(line)
         _flush_buf()
 
-    for match in _CODE_FENCE_RE.finditer(raw):
-        if match.start() > pos:
-            _emit_prose(raw[pos : match.start()])
-        flowables.extend(
-            _render_code_card(
-                match.group(2),
-                match.group(1),
-                code_style=code_style,
-                hdr_style=code_hdr_style,
+    for block_kind, lang, body in _parse_markdown_blocks(content):
+        if block_kind == "code":
+            flowables.extend(
+                _render_code_card(
+                    body,
+                    lang,
+                    code_style=code_style,
+                    hdr_style=code_hdr_style,
+                )
             )
-        )
-        pos = match.end()
+        else:
+            _emit_prose(body)
 
-    if pos < len(raw):
-        _emit_prose(raw[pos:])
-
-    return flowables or [Paragraph(_safe_p(raw), body_style)]
+    return flowables or [Paragraph(_safe_p(content), body_style)]
 
 
 def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
@@ -270,9 +506,9 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         "AgentOSCode",
         parent=styles["Code"],
         fontName="Courier",
-        fontSize=8.5,
-        leading=11.5,
-        textColor=TEXT_DARK,
+        fontSize=9.0,
+        leading=12.8,
+        textColor=TEXT_CODE,
         leftIndent=0,
         rightIndent=0,
     )

@@ -503,3 +503,213 @@ def test_direct_pdf_generator_handles_long_wrapped_code_and_xml_symbols(
         assert "Map<String, LinkedList<Integer>>" in extracted
     finally:
         get_settings.cache_clear()
+
+
+
+def test_pdf_parses_inline_spaced_unclosed_fences_and_multiple_languages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify inline, spaced, unclosed, and multi-language code blocks render into high-contrast cards across pages."""
+    from tools.pdf_generator import _parse_markdown_blocks
+
+    out_dir = tmp_path / "pdf_multi_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OUTPUT_DIR", out_dir.as_posix())
+    get_settings.cache_clear()
+
+    long_java = "\n".join(
+        [
+            "public class MultiPageList<T> {",
+            "    private static final class Node<T> { T val; Node<T> next; }",
+            *[f"    public void op{i}() {{ /* step {i} */ }}" for i in range(42)],
+            "}",
+        ]
+    )
+    sample_content = (
+        "1. Inline block: ```java public class InlineNode { int val; InlineNode next; }```\n"
+        "2. Spaced fence:\n"
+        "``` java\n"
+        "public class Indented {\n"
+        "    public static void main(String[] args) {\n"
+        "        System.out.println(\"Indented\");\n"
+        "    }\n"
+        "}\n"
+        "```\n"
+        "```python\n"
+        "def walk(head):\n"
+        "    return head\n"
+        "```\n"
+        "```cpp\n"
+        "#include <list>\nstd::list<int> items = {1, 2};\n"
+        "```\n"
+        "```c\n"
+        "struct Node { int v; struct Node* next; };\n"
+        "```\n"
+        "```javascript\n"
+        "const list = [1, 2];\nconsole.log(list.shift());\n"
+        "```\n"
+        "```sql\n"
+        "SELECT id, status FROM tasks WHERE execution_mode = 'live';\n"
+        "```\n"
+        "```java\n"
+        f"{long_java}\n"
+        "```\n"
+        "```python\n"
+        "def unclosed_tail():\n"
+        "    return True"
+    )
+
+    blocks = _parse_markdown_blocks(sample_content)
+    code_blocks = [(lang, body) for kind, lang, body in blocks if kind == "code"]
+    assert len(code_blocks) == 9
+    assert "public class InlineNode" in code_blocks[0][1]
+    assert "    public static void main" in code_blocks[1][1]
+    assert "def unclosed_tail" in code_blocks[-1][1]
+
+    try:
+        out = asyncio.run(
+            run_pdf_report_generator(
+                PDFReportInput(
+                    task_id="AGT-PDF-MULTI",
+                    title="Multi-Language Code Formatting Suite",
+                    objective="Validate Java, Python, C++, C, JavaScript, SQL and multi-page splitting",
+                    category="Research",
+                    summary="Validating high-contrast monospace cards and page breaks.",
+                    sections=[{"heading": "Languages & Long Code", "content": sample_content}],
+                )
+            )
+        )
+        assert out.ok is True
+        pdf_path = out_dir / out.file_name
+        reader = PdfReader(str(pdf_path))
+        assert len(reader.pages) >= 2
+        full_text = "\n".join(p.extract_text() or "" for p in reader.pages)
+        for badge in ("JAVA CODE", "PYTHON CODE", "C++ CODE", "C CODE", "JAVASCRIPT CODE", "SQL CODE"):
+            assert badge in full_text
+        assert "unclosed_tail" in full_text
+    finally:
+        get_settings.cache_clear()
+
+
+def test_web_search_timeout_retry_and_wikipedia_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Timeout or outage on primary DuckDuckGo triggers bounded retry then Wikipedia fallback (and honors SSRF)."""
+    from tools.web_search import SearchSource, WebSearchInput, run_web_search
+
+    attempts = {"ddg": 0}
+
+    def slow_fail_ddg(q: str, n: int):
+        attempts["ddg"] += 1
+        raise TimeoutError("duckduckgo socket timed out")
+
+    async def fake_wiki(q: str, n: int, timeout: float):
+        return [
+            SearchSource(
+                title="Linked list — Wikipedia",
+                url="https://en.wikipedia.org/wiki/Linked_list",
+                snippet="In computer science, a linked list is a linear collection of data elements.",
+                provider="wikipedia_fallback",
+                domain="en.wikipedia.org",
+            ),
+            SearchSource(
+                title="Internal SSRF Blocked",
+                url="http://127.0.0.1:8000/secret",
+                snippet="Should be dropped by SSRF guard",
+                provider="wikipedia_fallback",
+                domain="127.0.0.1",
+            ),
+        ]
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    monkeypatch.setenv("SEARCH_PROVIDER", "duckduckgo")
+    monkeypatch.setenv("SEARCH_FALLBACK_ENABLED", "true")
+    get_settings.cache_clear()
+    monkeypatch.setattr("tools.web_search._search_duckduckgo_sync", slow_fail_ddg)
+    monkeypatch.setattr("tools.web_search._search_wikipedia_fallback", fake_wiki)
+    monkeypatch.setattr("tools.web_search.asyncio.sleep", fast_sleep)
+
+    try:
+        out = asyncio.run(run_web_search(WebSearchInput(queries=["Java LinkedList"])))
+        assert out.ok is True
+        assert out.provider_used == "wikipedia_fallback"
+        assert attempts["ddg"] == 2
+        assert len(out.sources) == 1
+        assert out.sources[0].url == "https://en.wikipedia.org/wiki/Linked_list"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_verifier_records_search_limitation_and_caps_score_when_search_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When web_search fails, Research continues cleanly and Verifier never inflates external-research scores."""
+    from agents.research import run_research_agent
+    from agents.verifier import run_verifier_agent
+
+    out_dir = tmp_path / "ver_cap_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OUTPUT_DIR", out_dir.as_posix())
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key-verifier-cap")
+    get_settings.cache_clear()
+
+    def fail_ddg(q: str, n: int):
+        raise ConnectionError("DuckDuckGo unreachable")
+
+    async def fail_wiki(q: str, n: int, timeout: float):
+        raise ConnectionError("Wikipedia unreachable")
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    async def fake_gen(*, schema_cls, **kwargs):
+        usage = TokenUsage(prompt_tokens=20, candidates_tokens=30, total_tokens=50)
+        if schema_cls is ResearchOutput:
+            return (
+                ResearchOutput(
+                    key_themes=["Singly vs Doubly LinkedList"],
+                    model_knowledge_notes=["LinkedList implements List and Deque."],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        return (
+            VerifierOutput(
+                passed=True,
+                completeness_score=99,  # Inflated model score; Verifier code must cap & record limitation!
+                summary="Checked content cleanly.",
+            ),
+            usage,
+            "gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr("tools.web_search._search_duckduckgo_sync", fail_ddg)
+    monkeypatch.setattr("tools.web_search._search_wikipedia_fallback", fail_wiki)
+    monkeypatch.setattr("tools.web_search.asyncio.sleep", fast_sleep)
+    monkeypatch.setattr("services.gemini_client.gemini_service.generate_structured", fake_gen)
+
+    try:
+        state = {
+            "task_id": "AGT-VERIFY-CAP",
+            "instruction": "Java language in LinkedList concept",
+            "requested_category": "Research",
+            "classified_category": "Research",
+            "plan_steps": ["Search", "Synthesize", "Verify"],
+            "selected_tools": ["web_search", "pdf_report_generator"],
+            "search_queries": ["Java LinkedList"],
+            "revision_count": 0,
+        }
+        r_out, _, _, sources = asyncio.run(run_research_agent(state))
+        assert sources == []
+        assert "web search" in (r_out.limitations or "").lower()
+
+        state["research_findings"] = r_out.model_dump()
+        state["research_sources"] = sources
+        state["draft_output"] = {"title": "Java LinkedList", "summary": "Detailed overview.", "sections": []}
+        state["generated_artifacts"] = []
+
+        v_out, _, _ = asyncio.run(run_verifier_agent(state))
+        assert v_out.completeness_score <= 82
+        assert any("web search" in item.lower() for item in v_out.verification_limitations)
+    finally:
+        get_settings.cache_clear()

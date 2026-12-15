@@ -131,10 +131,14 @@ def test_web_search_deduplication_and_failure_handling(monkeypatch: pytest.Monke
     def fail_search(q, n):
         raise ConnectionError("DuckDuckGo temporarily unreachable")
 
+    async def fail_fallback(q, n, timeout):
+        raise ConnectionError("Fallback temporarily unreachable")
+
     async def noop_sleep(_s: float) -> None:
         return None
 
     monkeypatch.setattr("tools.web_search._search_duckduckgo_sync", fail_search)
+    monkeypatch.setattr("tools.web_search._search_wikipedia_fallback", fail_fallback)
     monkeypatch.setattr("tools.web_search.asyncio.sleep", noop_sleep)
     err_out = asyncio.run(run_web_search(WebSearchInput(queries=["ai trends"])))
     assert err_out.ok is False

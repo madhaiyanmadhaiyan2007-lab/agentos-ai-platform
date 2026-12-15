@@ -24,6 +24,7 @@ async def run_research_agent(state: AgentState) -> Tuple[ResearchOutput, TokenUs
     selected_tools = state.get("selected_tools") or []
     sources: List[Dict[str, Any]] = []
     search_status_note = "Web search tool was not selected for this task."
+    forced_limitation: Optional[str] = None
 
     if "web_search" in selected_tools:
         queries = state.get("search_queries") or [state["instruction"][:120]]
@@ -34,10 +35,21 @@ async def run_research_agent(state: AgentState) -> Tuple[ResearchOutput, TokenUs
             )
             sources = [s.model_dump() for s in getattr(search_res, "sources", [])]
             provider = getattr(search_res, "provider_used", "duckduckgo")
-            if sources:
+            if sources and provider == "wikipedia_fallback":
+                search_status_note = (
+                    f"Primary web search returned 0 results; retrieved {len(sources)} Wikipedia fallback sources."
+                )
+                forced_limitation = (
+                    "Primary search engine was unavailable; cited external background context uses Wikipedia API fallback."
+                )
+            elif sources:
                 search_status_note = f"Retrieved {len(sources)} deduplicated sources via {provider}."
             else:
                 search_status_note = getattr(search_res, "error", None) or "Web search returned 0 results."
+                forced_limitation = (
+                    f"External web search returned no live citations ({search_status_note}); "
+                    "synthesis relies on model knowledge without external web sources."
+                )
             hook = domain_event_var.get()
             if hook is not None:
                 await hook(
@@ -51,6 +63,10 @@ async def run_research_agent(state: AgentState) -> Tuple[ResearchOutput, TokenUs
                 )
         except ToolExecutionError as exc:
             search_status_note = f"Web search unavailable: {exc}"
+            forced_limitation = (
+                f"External web search failed or timed out ({exc}); "
+                "synthesis relies on model knowledge without live web citations."
+            )
 
     attachment_info = ""
     if state.get("attached_file_name"):
@@ -86,4 +102,7 @@ async def run_research_agent(state: AgentState) -> Tuple[ResearchOutput, TokenUs
         temperature=0.2,
         max_output_tokens=1600,
     )
+    if forced_limitation and forced_limitation not in (output.limitations or ""):
+        existing_lim = (output.limitations or "").strip()
+        output.limitations = f"{existing_lim} {forced_limitation}".strip() if existing_lim else forced_limitation
     return output, usage, model, sources

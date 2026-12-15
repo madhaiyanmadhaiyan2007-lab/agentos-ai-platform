@@ -19,6 +19,7 @@ Rules:
 - You are given deterministic artifact/source/numeric checks inside <deterministic_audit>.
 - Flag any unsupported claims, fabricated URLs, or numeric mismatches with Pandas calculations.
 - List clear verification_limitations when external tools were unavailable or partial.
+- When web_search_attempted=true and valid_public_urls=0, NEVER imply external web research succeeded; include a clear limitation note and reflect the unretrieved external research in completeness_score (<= 82).
 - Set passed=false ONLY when there are material gaps or unsupported claims requiring revision, and provide concrete revision_instructions.
 - Otherwise set passed=true with completeness_score (0-100) and concise summary."""
 
@@ -62,6 +63,8 @@ def run_deterministic_audit(state: AgentState) -> Dict[str, Any]:
     return {
         "source_count": len(sources),
         "valid_public_urls": len(valid_source_urls),
+        "web_search_attempted": "web_search" in (state.get("selected_tools") or []),
+        "research_limitations": (state.get("research_findings") or {}).get("limitations") or [],
         "verified_artifacts": verified_artifacts,
         "artifact_issues": issues,
         "has_pandas_metrics": bool((state.get("analysis_results") or {}).get("ok")),
@@ -95,6 +98,16 @@ async def run_verifier_agent(state: AgentState) -> Tuple[VerifierOutput, TokenUs
     if audit["artifact_issues"]:
         verification.passed = False
         verification.issues = list(dict.fromkeys([*verification.issues, *audit["artifact_issues"]]))
+
+    if audit["web_search_attempted"] and audit["valid_public_urls"] == 0:
+        search_lim_note = (
+            "External web search was unavailable or returned no verified citations; "
+            "report relies on validated model knowledge without live web sources."
+        )
+        if not any("web search" in item.lower() or "external" in item.lower() for item in verification.verification_limitations):
+            verification.verification_limitations = [*verification.verification_limitations, search_lim_note]
+        if verification.completeness_score > 82:
+            verification.completeness_score = 82
 
     hook = domain_event_var.get()
     if hook is not None:

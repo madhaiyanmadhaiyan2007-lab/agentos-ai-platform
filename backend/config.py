@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     # Web search configuration
     search_provider: str = "duckduckgo"
+    search_fallback_enabled: bool = True
     tavily_api_key: str = ""
     serper_api_key: str = ""
     search_timeout_seconds: int = 12
