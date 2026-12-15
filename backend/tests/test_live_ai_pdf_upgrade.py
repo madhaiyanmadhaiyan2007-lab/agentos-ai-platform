@@ -34,7 +34,7 @@ def _setup_isolated_env(
     demo_mode: bool = False,
     live_admin_only: bool = True,
     max_live_per_day: int = 15,
-    max_calls_per_task: int = 10,
+    max_calls_per_task: int = 12,
 ) -> None:
     db_file = tmp_path / "live_ai_upgrade.db"
     up_dir = tmp_path / "uploads"
@@ -916,5 +916,468 @@ def test_pdf_pagination_keeps_captions_and_verification_notes_together(
         last_page_text = reader.pages[-1].extract_text() or ""
         if "External web search unavailable" in last_page_text:
             assert "Verification Status & Limitations" in last_page_text
+    finally:
+        get_settings.cache_clear()
+
+
+def test_stage_budget_reserves_verifier_across_repeated_503s_and_fallback_across_categories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure Planner + Research 503 storms switch to fallback early and preserve calls for Executor & Verifier."""
+    from config import Settings
+
+    assert Settings(_env_file=None, AUTH_JWT_SECRET="x" * 48).max_model_calls_per_task == 12
+    _setup_isolated_env(tmp_path, monkeypatch, max_calls_per_task=12)
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_MAX_ATTEMPTS", "3")
+    get_settings.cache_clear()
+
+    import httpx
+    from google.genai import errors as genai_errors
+    import services.gemini_client as gc_mod
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gc_mod, "compute_backoff_delay", lambda *a, **kw: 0.01)
+
+    stage_attempts: dict[str, list[str]] = {
+        "PlannerPlan": [],
+        "ResearchOutput": [],
+        "AnalysisInsights": [],
+        "ExecutorOutput": [],
+        "VerifierOutput": [],
+    }
+
+    async def fake_invoke_once(*, model_name, schema_cls, **kwargs):
+        name = schema_cls.__name__
+        stage_attempts[name].append(model_name)
+        usage = SimpleNamespace(prompt_token_count=20, candidates_token_count=25, total_token_count=45)
+
+        if schema_cls is PlannerPlan:
+            if model_name == "gemini-3.5-flash-lite":
+                raise genai_errors.APIError(
+                    503, {"error": {"code": 503, "message": "503 high demand"}}, httpx.Response(503)
+                )
+            return (
+                PlannerPlan(
+                    category="Research",
+                    complexity="complex",
+                    objective_summary="Java LinkedList comprehensive guide",
+                    steps=["Plan", "Research", "Execute PDF", "Verify"],
+                    selected_agents=["planner", "research", "executor", "verifier"],
+                    selected_tools=["web_search", "pdf_report_generator"],
+                    search_queries=["Java LinkedList complexity"],
+                ),
+                TokenUsage(prompt_tokens=20, candidates_tokens=20, total_tokens=40),
+                model_name,
+            )
+
+        if schema_cls is ResearchOutput:
+            if model_name == "gemini-3.5-flash-lite":
+                raise genai_errors.APIError(
+                    503, {"error": {"code": 503, "message": "503 high demand"}}, httpx.Response(503)
+                )
+            return (
+                ResearchOutput(
+                    supplied_context_facts=["Doubly linked list implements List and Deque."],
+                    model_knowledge_notes=["O(1) head/tail insert/delete; O(n) index get."],
+                    key_themes=["Nodes", "Deque", "Time Complexity"],
+                ),
+                TokenUsage(prompt_tokens=25, candidates_tokens=30, total_tokens=55),
+                model_name,
+            )
+
+        if schema_cls is ExecutorOutput:
+            # First primary attempt hits 503, second primary succeeds
+            if len(stage_attempts["ExecutorOutput"]) == 1:
+                raise genai_errors.APIError(
+                    503, {"error": {"code": 503, "message": "503 transient"}}, httpx.Response(503)
+                )
+            return (
+                ExecutorOutput(
+                    title="Java LinkedList Technical Guide",
+                    summary="Detailed overview of doubly linked nodes, operations, Big-O complexity, and runnable code.",
+                    sections=[
+                        ReportSection(
+                            heading="Runnable Java LinkedList Example",
+                            content=(
+                                "### Core Operations\n"
+                                "- **addFirst / addLast**: O(1)\n"
+                                "- **get(index)**: O(n)\n\n"
+                                "```java\n"
+                                "import java.util.LinkedList;\n"
+                                "public class Demo {\n"
+                                "    public static void main(String[] args) {\n"
+                                "        LinkedList<String> list = new LinkedList<>();\n"
+                                "        list.addLast(\"Alpha\");\n"
+                                "        System.out.println(list);\n"
+                                "    }\n"
+                                "}\n"
+                                "```"
+                            ),
+                        )
+                    ],
+                    recommendations=["Use ArrayList when random index lookup dominates."],
+                ),
+                TokenUsage(prompt_tokens=40, candidates_tokens=80, total_tokens=120),
+                model_name,
+            )
+
+        return (
+            VerifierOutput(
+                passed=True,
+                completeness_score=92,
+                summary="Verified Java LinkedList guide & PDF artifact.",
+            ),
+            TokenUsage(prompt_tokens=15, candidates_tokens=15, total_tokens=30),
+            model_name,
+        )
+
+    monkeypatch.setattr(gemini_service, "_invoke_once", fake_invoke_once)
+
+    async def no_network_search(_inp):
+        from tools.web_search import WebSearchOutput
+
+        return WebSearchOutput(ok=False, error="Simulated offline network timeout", sources=[], provider_used="none")
+
+    monkeypatch.setattr("tools.web_search.run_web_search", no_network_search)
+
+    try:
+        with TestClient(app) as client:
+            authenticate_test_client(client, email="admin@agentos.test")
+            res = client.post(
+                "/api/tasks",
+                json={
+                    "instruction": "Explain Java LinkedList with types, operations, time complexity, runnable Java code, and generate a PDF report.",
+                    "category": "Research",
+                    "execution_mode": "live",
+                    "human_approval_required": False,
+                },
+            )
+            assert res.status_code == 201
+            done = _wait_for_task_terminal(client, res.json()["id"], timeout=15.0)
+            assert done["status"] == "completed"
+            assert done["progress"] == 100
+            # Planner & Research each switched after 2 primary 503s -> 3 calls each (6 total);
+            # Executor took 2 calls (8 total); Verifier still had budget and ran cleanly (9/10)!
+            assert stage_attempts["PlannerPlan"] == [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+            ]
+            assert stage_attempts["ResearchOutput"] == [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+            ]
+            assert len(stage_attempts["VerifierOutput"]) == 1
+            assert done["model_usage"]["model_calls"] <= 12
+            assert done["model_usage"]["max_model_calls"] == 12
+            assert len(done["reports"]) == 1
+            assert done["reports"][0]["format"] == "PDF"
+
+            # Verify Planning category as well
+            for k in stage_attempts:
+                stage_attempts[k].clear()
+
+            async def fast_plan_or_exec(*, model_name, schema_cls, **kwargs):
+                usage = TokenUsage(prompt_tokens=10, candidates_tokens=10, total_tokens=20)
+                if schema_cls is PlannerPlan:
+                    return (
+                        PlannerPlan(
+                            category="Project Planning",
+                            complexity="simple",
+                            objective_summary="Sprint plan",
+                            steps=["Scope", "Milestones", "Verify"],
+                            selected_agents=["planner", "executor", "verifier"],
+                            selected_tools=[],
+                        ),
+                        usage,
+                        model_name,
+                    )
+                if schema_cls is ExecutorOutput:
+                    return (
+                        ExecutorOutput(
+                            title="Sprint Roadmap",
+                            summary="Milestone breakdown.",
+                            sections=[ReportSection(heading="Milestones", content="- Week 1: API\n- Week 2: QA")],
+                            recommendations=["Track blockers daily."],
+                        ),
+                        usage,
+                        model_name,
+                    )
+                return (
+                    VerifierOutput(passed=True, completeness_score=95, summary="Planning deliverables verified."),
+                    usage,
+                    model_name,
+                )
+
+            monkeypatch.setattr(gemini_service, "_invoke_once", fast_plan_or_exec)
+            plan_res = client.post(
+                "/api/tasks",
+                json={
+                    "instruction": "Create a 2-week release roadmap.",
+                    "category": "Project Planning",
+                    "execution_mode": "live",
+                    "human_approval_required": False,
+                },
+            )
+            assert plan_res.status_code == 201
+            plan_done = _wait_for_task_terminal(client, plan_res.json()["id"], timeout=12.0)
+            assert plan_done["status"] == "completed"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_retry_and_fallback_policies_for_404_429_and_non_retryable_401(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """404 switches straight to fallback, 429 retries boundedly with Retry-After, and 401/400 abort without retry."""
+    import httpx
+    from google.genai import errors as genai_errors
+    from types import SimpleNamespace
+    import services.gemini_client as gc_mod
+    from services.gemini_client import GeminiAuthError, GeminiRateLimitError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-policy-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_MAX_ATTEMPTS", "3")
+    get_settings.cache_clear()
+    async def _fast_sleep(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(gc_mod.asyncio, "sleep", _fast_sleep)
+
+    calls: list[str] = []
+
+    class PolicyModels:
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+
+        def generate_content(self, *, model, contents, config):
+            calls.append(model)
+            if self.mode == "404_fallback" and model == "gemini-3.5-flash-lite":
+                raise genai_errors.APIError(404, {"error": {"code": 404, "message": "Not found"}}, httpx.Response(404))
+            if self.mode == "401_no_retry":
+                raise genai_errors.APIError(401, {"error": {"code": 401, "message": "Unauthorized"}}, httpx.Response(401))
+            if self.mode == "429_exhaust":
+                raise genai_errors.APIError(
+                    429,
+                    {"error": {"code": 429, "message": "Quota exceeded"}},
+                    httpx.Response(429, headers={"retry-after": "0.5"}),
+                )
+            return SimpleNamespace(
+                text="{}",
+                parsed=VerifierOutput(passed=True, completeness_score=90, summary="OK via fallback"),
+                usage_metadata=SimpleNamespace(prompt_token_count=5, candidates_token_count=5, total_token_count=10),
+            )
+
+    svc = gc_mod.GeminiClientService()
+    try:
+        # 1. 404 immediately switches to fallback after 1 primary attempt
+        calls.clear()
+        monkeypatch.setattr(
+            svc,
+            "_build_client",
+            lambda: (SimpleNamespace(models=PolicyModels("404_fallback")), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "k", 30, 3),
+        )
+        parsed, _, used_model = asyncio.run(
+            svc.generate_structured(system_instruction="s", user_prompt="u", schema_cls=VerifierOutput)
+        )
+        assert parsed.passed is True
+        assert used_model == "gemini-3.1-flash-lite"
+        assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+
+        # 2. 401 never retries or calls fallback
+        calls.clear()
+        monkeypatch.setattr(
+            svc,
+            "_build_client",
+            lambda: (SimpleNamespace(models=PolicyModels("401_no_retry")), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "k", 30, 3),
+        )
+        with pytest.raises(GeminiAuthError):
+            asyncio.run(svc.generate_structured(system_instruction="s", user_prompt="u", schema_cls=VerifierOutput))
+        assert calls == ["gemini-3.5-flash-lite"]
+
+        # 3. 429 raises GeminiRateLimitError after bounded retries + fallback attempt
+        calls.clear()
+        monkeypatch.setattr(
+            svc,
+            "_build_client",
+            lambda: (SimpleNamespace(models=PolicyModels("429_exhaust")), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "k", 30, 2),
+        )
+        with pytest.raises(GeminiRateLimitError):
+            asyncio.run(svc.generate_structured(system_instruction="s", user_prompt="u", schema_cls=VerifierOutput))
+        assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_exhausted_budget_and_draft_pdf_preservation_and_resume_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failed Verifier preserves downloadable Unverified Draft PDF without polluting reports; budget cap disables resume honestly."""
+    _setup_isolated_env(tmp_path, monkeypatch, max_calls_per_task=4)
+    monkeypatch.setenv("GEMINI_MAX_ATTEMPTS", "3")
+    get_settings.cache_clear()
+
+    import services.gemini_client as gc_mod
+
+    monkeypatch.setattr(gc_mod, "compute_backoff_delay", lambda *a, **kw: 0.01)
+
+    # Scenario 1: Budget exhausted right after Executor generates a PDF (4/4 calls)
+    call_num = {"n": 0}
+
+    async def exhaust_after_executor(*, schema_cls, **kwargs):
+        call_num["n"] += 1
+        usage = TokenUsage(prompt_tokens=15, candidates_tokens=20, total_tokens=35)
+        if schema_cls is PlannerPlan:
+            return (
+                PlannerPlan(
+                    category="Report Generation",
+                    complexity="simple",
+                    objective_summary="Generate report",
+                    steps=["Plan", "Draft PDF", "Verify"],
+                    selected_agents=["planner", "executor", "verifier"],
+                    selected_tools=["pdf_report_generator"],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        if schema_cls is ExecutorOutput:
+            # Consume 2 transient failures + 1 success = calls 2, 3, 4 (total 4/4)
+            if call_num["n"] <= 3:
+                raise GeminiNetworkError("Gemini service temporarily unavailable (503 high demand).")
+            return (
+                ExecutorOutput(
+                    title="Budget Exhausted Draft Report",
+                    summary="Draft PDF generated at call 4/4 before verification.",
+                    sections=[ReportSection(heading="Architecture", content="Multi-agent draft content.")],
+                    recommendations=["Review verification draft before final distribution."],
+                ),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+        return (
+            VerifierOutput(passed=True, completeness_score=95, summary="Verified"),
+            usage,
+            "gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr(gemini_service, "_invoke_once", exhaust_after_executor)
+
+    try:
+        with TestClient(app) as client:
+            authenticate_test_client(client, email="admin@agentos.test")
+            create_res = client.post(
+                "/api/tasks",
+                json={
+                    "instruction": "Generate a technical architecture PDF report.",
+                    "category": "Report Generation",
+                    "execution_mode": "live",
+                    "human_approval_required": False,
+                },
+            )
+            assert create_res.status_code == 201
+            task_id = create_res.json()["id"]
+            failed = _wait_for_task_terminal(client, task_id, timeout=12.0)
+
+            assert failed["status"] == "failed"
+            assert failed["can_resume_verification"] is False
+            assert len(failed["reports"]) == 0  # Unverified drafts NEVER pollute Verified reports
+            assert "budget exhausted" in (failed["error_message"] or "").lower()
+            assert "safely retry verification" not in (failed["error_message"] or "").lower()
+
+            draft_arts = failed["draft_preview"]["artifacts"]
+            assert len(draft_arts) == 1
+            dl_url = draft_arts[0]["download_url"]
+            dl_inline = client.get(f"{dl_url}?inline=true")
+            assert dl_inline.status_code == 200
+            assert dl_inline.headers.get("x-frame-options") == "SAMEORIGIN"
+            pdf_text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(dl_inline.content)).pages)
+            assert "Unverified Draft (Model Budget Exhausted)" in pdf_text
+
+            # Resume attempt must fail with HTTP 429 because 4/4 calls are exhausted
+            resume_blocked = client.post(f"/api/tasks/{task_id}/resume-verification")
+            assert resume_blocked.status_code == 429
+
+        # Scenario 2: Remaining budget exists (used < max) when Verifier hits 503 -> Draft PDF preserved & Resume completes
+        _setup_isolated_env(tmp_path / "scenario2", monkeypatch, max_calls_per_task=12)
+        verifier_fail = {"flag": True}
+
+        async def verifier_503_then_ok(*, schema_cls, **kwargs):
+            usage = TokenUsage(prompt_tokens=15, candidates_tokens=15, total_tokens=30)
+            if schema_cls is PlannerPlan:
+                return (
+                    PlannerPlan(
+                        category="Report Generation",
+                        complexity="simple",
+                        objective_summary="Resumable draft PDF",
+                        steps=["Plan", "Draft PDF", "Verify"],
+                        selected_agents=["planner", "executor", "verifier"],
+                        selected_tools=["pdf_report_generator"],
+                    ),
+                    usage,
+                    "gemini-3.5-flash-lite",
+                )
+            if schema_cls is ExecutorOutput:
+                return (
+                    ExecutorOutput(
+                        title="Resumable Guide Draft",
+                        summary="Draft generated before Verifier 503.",
+                        sections=[ReportSection(heading="Content", content="Clean draft body.")],
+                        recommendations=["Retry verification once Gemini recovers."],
+                    ),
+                    usage,
+                    "gemini-3.5-flash-lite",
+                )
+            if verifier_fail["flag"]:
+                raise GeminiNetworkError("Gemini service temporarily unavailable (503 high demand).")
+            return (
+                VerifierOutput(passed=True, completeness_score=96, summary="Verified on retry."),
+                usage,
+                "gemini-3.5-flash-lite",
+            )
+
+        monkeypatch.setattr(gemini_service, "_invoke_once", verifier_503_then_ok)
+        with TestClient(app) as client2:
+            authenticate_test_client(client2, email="admin@agentos.test")
+            res2 = client2.post(
+                "/api/tasks",
+                json={
+                    "instruction": "Generate a resumable verification PDF report.",
+                    "category": "Report Generation",
+                    "execution_mode": "live",
+                    "human_approval_required": False,
+                },
+            )
+            assert res2.status_code == 201
+            tid2 = res2.json()["id"]
+            failed2 = _wait_for_task_terminal(client2, tid2, timeout=12.0)
+            assert failed2["status"] == "failed"
+            assert failed2["can_resume_verification"] is True
+            assert len(failed2["reports"]) == 0
+            assert len(failed2["draft_preview"]["artifacts"]) == 1
+            draft2_url = failed2["draft_preview"]["artifacts"][0]["download_url"]
+
+            # Authorization & path-traversal check on draft-artifacts download
+            with TestClient(app) as intruder_client:
+                authenticate_test_client(intruder_client, email="other@other-tenant.test", tenant_id="other-tenant")
+                denied = intruder_client.get(draft2_url)
+                assert denied.status_code in {403, 404}
+            assert client2.get(f"/api/tasks/{tid2}/draft-artifacts/..%2Fsecret/download").status_code in {400, 404}
+
+            verifier_fail["flag"] = False
+            res_ok = client2.post(f"/api/tasks/{tid2}/resume-verification")
+            assert res_ok.status_code == 200
+            completed2 = _wait_for_task_terminal(client2, tid2, timeout=12.0)
+            assert completed2["status"] == "completed"
+            assert len(completed2["reports"]) == 1
+            verified_dl = client2.get(completed2["reports"][0]["download_url"])
+            assert verified_dl.status_code == 200
+            verified_text = "\n".join(
+                page.extract_text() or "" for page in PdfReader(BytesIO(verified_dl.content)).pages
+            )
+            assert "Verified (96/100)" in verified_text
     finally:
         get_settings.cache_clear()

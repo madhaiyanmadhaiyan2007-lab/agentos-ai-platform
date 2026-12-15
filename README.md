@@ -55,7 +55,7 @@
 | Mode | Who / Where Active | Capabilities & Guardrails |
 | :--- | :--- | :--- |
 | **Restricted Recruiter Demo (`viewer`)** | `recruiter-demo@agentos.local` on Render | Strictly **read-only** (`403 Forbidden` on writes/executions); inspects pre-seeded analytics, workflow graphs, inline PDF previews, Excel exports, and audit trails in an isolated tenant. |
-| **Admin-Only Live Gemini AI (`DEMO_MODE=false`)** | Authorized **Admin** accounts on Render (`render_free`) or local/Docker | Restricted strictly via `LIVE_AI_ADMIN_ONLY=true` (`403` for `operator`/`viewer`); runs 5-agent **LangGraph** synthesis on Gemini with an atomic **`15` live tasks/day** database quota (`429`) and a hard **`10` model calls/task** cap across retries/resumes. |
+| **Admin-Only Live Gemini AI (`DEMO_MODE=false`)** | Authorized **Admin** accounts on Render (`render_free`) or local/Docker | Restricted strictly via `LIVE_AI_ADMIN_ONLY=true` (`403` for `operator`/`viewer`); runs 5-agent **LangGraph** synthesis on Gemini with an atomic **`15` live tasks/day** database quota (`429`) and a hard **`12` model calls/task** cap across retries/resumes. |
 | **Deterministic Demo Fallback (`DEMO_MODE=true`)** | Local dev / tests without `GEMINI_API_KEY` | Zero external LLM cost; simulates the 5-agent SSE lifecycle and writes clearly labeled synthetic Markdown previews while preserving full auth, RBAC, and HITL flows. |
 
 > **Render Free & Neon PostgreSQL Architecture:** AgentOS runs in a unified single-origin Docker container on Render's free plan (`DEPLOYMENT_PROFILE=render_free`, `MCP_ENABLED=false` to stay well under `512 MB` RAM) paired with **Neon Serverless PostgreSQL** (`postgresql+psycopg` with `pool_pre_ping`). Render Free spins down after `15` minutes of inactivity (~`30–50s` cold wake) and clears local container disks on restart; Neon persists accounts, quotas, tasks, and audit logs while startup seeding regenerates demo artifacts.
@@ -64,7 +64,7 @@
 
 ## Key Features & Technical Highlights
 
-- **Conditional 5-Agent LangGraph Orchestration & Cost Guardrails:** `Planner → Research → Analysis → Executor → Verifier` with shared `AgentState`, conditional edge routing (skipping unused agents to cut latency and token cost), bounded revision loops, exponential-backoff `Retry-After` recovery on transient Gemini `429`/`503` responses, atomic **15 live tasks/day** persistence (`DailyLiveQuota`), and a cumulative **10 model calls/task** ceiling (`ModelCallBudget`) covering retries, fallbacks, and resumed executions.
+- **Conditional 5-Agent LangGraph Orchestration & Cost Guardrails:** `Planner → Research → Analysis → Executor → Verifier` with shared `AgentState`, conditional edge routing (skipping unused agents to cut latency and token cost), per-stage call reservations (`StageBudgetPolicy`), early `404`/`503` fallback switching to `gemini-3.1-flash-lite`, bounded exponential-backoff `Retry-After` recovery on `429`/`5xx`, atomic **15 live tasks/day** persistence (`DailyLiveQuota`), cumulative **12 model calls/task** ceiling (`ModelCallBudget`), unverified draft PDF/Excel preservation + authorized resumption, and categorized dashboard error badges.
 - **Official Model Context Protocol (MCP) Integration:** Dedicated `agentos-mcp-server` over `stdio` JSON-RPC locally (`MCP_ENABLED=true`) managed by an event-loop-safe persistent `ClientSession`, enforcing `MCP_ALLOWED_SERVERS` and `ToolRegistry` allowlists with clean fallback under lightweight `render_free` cloud deployment.
 - **Zero-Hallucination Analytics, Bounded Web Search & Professional PDF/Excel Deliverables:**
   - **Resilient Web Research (`web_search`):** Pinned fast `duckduckgo,bing` engine queries within a strict `<= 13s` search budget (well under the `25s` tool registry cap) plus zero-cost async JSON fallbacks (**Wikipedia MediaWiki API** and **DuckDuckGo Instant Answer API**), strict SSRF URL filtering, zero fabricated citations, and honest limitation + score capping (`<= 82`) when external search is unavailable.
@@ -243,10 +243,10 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for HTTPS reverse-proxy setup ([dep
 
 | Area | Implemented & Verified | Remaining Checks / Future Scaling |
 | :--- | :--- | :--- |
-| **Orchestration, Search & PDF Deliverables** | 5-agent LangGraph conditional routing, `Retry-After` backoff, Admin-only Live AI (`15/day` atomic quota, `10` calls/task cap), bounded `web_search` (`wikipedia_fallback` & DDG Instant Answer JSON fallback), ReportLab high-contrast multiline code cards + inline `SAMEORIGIN` PDF preview, persistent MCP `stdio` locally + `render_free` profile (`52/52` pytest tests passing locally) | Live production validation of commit `481d4c9` (fast `web_search` fallback and improved PDF pagination) awaits Render deployment & a completed Admin Live Gemini run |
+| **Orchestration, Search & PDF Deliverables** | 5-agent LangGraph conditional routing, per-stage `StageBudgetPolicy` reservations, early `503`/`404` fallback switching, `Retry-After` backoff, Admin-only Live AI (`15/day` atomic quota, `12` calls/task cap), preserved `[Unverified Draft]` PDF/Excel preview & verification resume, bounded `web_search` (`wikipedia_fallback` & DDG Instant Answer JSON fallback), ReportLab high-contrast multiline code cards + inline `SAMEORIGIN` PDF preview, persistent MCP `stdio` locally + `render_free` profile (`55/55` pytest tests passing locally) | Live production validation of the latest reliability & `12`-call budget updates awaits Render deployment and a completed Admin Live Gemini run |
 | **Auth, RBAC & Multi-Tenancy** | `PBKDF2-SHA256`, `HttpOnly` JWT cookies + Bearer headers, JTI revocation, `Admin`/`Operator`/`Viewer` RBAC (`LIVE_AI_ADMIN_ONLY=true`), disabled execution UI & `403` guards for `viewer`, cross-tenant IDOR checks, JWKS `RS256` OIDC verification, isolated `recruiter-demo` viewer & registration lockdown | Wire SPA OIDC PKCE redirects if onboarding an external enterprise SSO identity provider |
 | **Security & Data Safety** | Security headers (`nosniff`, global `DENY`, inline-PDF `SAMEORIGIN`), exact `CORS_ORIGINS`, proxy-aware rightmost-hop rate limiting, SSRF guards, formula-injection neutralization, `0` npm production vulnerabilities | Verify self-managed TLS termination via [deploy/nginx-https.conf](deploy/nginx-https.conf) if migrating off Render's managed HTTPS proxy |
-| **Infrastructure & CI/CD** | Unified single-origin [Dockerfile](Dockerfile) + [render.yaml](render.yaml), Neon Serverless PostgreSQL (`postgresql+psycopg`), GitHub Actions CI (`52/52` backend tests, `tsc`/`vite`/`npm audit`, unified Docker build), live Render `/api/health` verified (`200 OK`) | Upgrade beyond Render Free if eliminating `15`-minute cold-start sleep or running multi-worker Redis/PostgreSQL horizontal scaling |
+| **Infrastructure & CI/CD** | Unified single-origin [Dockerfile](Dockerfile) + [render.yaml](render.yaml), Neon Serverless PostgreSQL (`postgresql+psycopg`), GitHub Actions CI (`55/55` backend tests, `tsc`/`vite`/`npm audit`, unified Docker build), live Render `/api/health` verified (`200 OK`) | Upgrade beyond Render Free if eliminating `15`-minute cold-start sleep or running multi-worker Redis/PostgreSQL horizontal scaling |
 
 ---
 
@@ -286,7 +286,7 @@ All 12 screenshots below were captured from a live local **AgentOS** session in 
 
 ### Run Verification Locally
 ```powershell
-# Backend unit, integration, MCP, HITL, security, auth & PDF/web-search suite (52 tests)
+# Backend unit, integration, MCP, HITL, security, auth & PDF/web-search suite (55 tests)
 cd backend
 .\.venv\Scripts\python.exe -m pytest tests -v --tb=short
 

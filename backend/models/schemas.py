@@ -181,6 +181,7 @@ class ReportSummaryOut(BaseModel):
     summary: str
     sections: List[dict[str, str]]
     is_demo: bool
+    is_unverified: bool = False
     size_bytes: int
     created_at: datetime
     download_url: Optional[str] = None

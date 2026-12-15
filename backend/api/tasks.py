@@ -44,6 +44,22 @@ router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 def _task_to_out(task: Task) -> TaskOut:
     wf = task.workflow_state or {}
     draft = wf.get("draft_output")
+    draft_out = None
+    if isinstance(draft, dict):
+        draft_out = dict(draft)
+        raw_arts = wf.get("generated_artifacts") or []
+        draft_out["artifacts"] = [
+            {
+                "id": a.get("id"),
+                "format": a.get("format"),
+                "file_name": a.get("file_name"),
+                "size_bytes": a.get("size_bytes"),
+                "title": a.get("title"),
+                "download_url": f"/api/tasks/{task.id}/draft-artifacts/{a.get('id')}/download",
+            }
+            for a in raw_arts
+            if isinstance(a, dict) and a.get("id") and a.get("file_name")
+        ]
     prior_calls = max(
         int(wf.get("model_calls", 0) or 0),
         int((task.model_usage or {}).get("model_calls", 0) or 0),
@@ -75,7 +91,7 @@ def _task_to_out(task: Task) -> TaskOut:
         model_usage=task.model_usage,
         approval_reason=task.approval_reason,
         can_resume_verification=can_resume,
-        draft_preview=draft if isinstance(draft, dict) else None,
+        draft_preview=draft_out,
         result_summary=task.result_summary,
         error_message=task.error_message,
         created_at=task.created_at,
@@ -97,6 +113,7 @@ def _task_to_detail(task: Task) -> TaskDetailOut:
             summary=r.summary,
             sections=r.sections,
             is_demo=r.is_demo,
+            is_unverified="[Unverified Draft]" in (r.title or ""),
             size_bytes=r.size_bytes,
             created_at=r.created_at,
             download_url=f"/api/reports/{r.id}/download",
@@ -376,6 +393,38 @@ async def resume_task_verification(
         "status": "running",
         "message": "Resuming verification from preserved workflow state.",
     }
+
+
+@router.get("/{task_id}/draft-artifacts/{report_id}/download")
+def download_draft_artifact(
+    task_id: str,
+    report_id: str,
+    inline: bool = False,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Stream a preserved unverified draft PDF/Excel artifact belonging to an authorized task."""
+    from api.reports import build_report_file_response
+
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    assert_resource_access(
+        current_user,
+        owner_id=task.owner_id,
+        tenant_id=task.tenant_id,
+        allow_legacy_unowned=True,
+        resource_label="task draft artifact",
+    )
+    wf = task.workflow_state or {}
+    raw_arts = wf.get("generated_artifacts") or []
+    match = next(
+        (a for a in raw_arts if isinstance(a, dict) and a.get("id") == report_id and a.get("file_name")),
+        None,
+    )
+    if match is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft artifact not found.")
+    return build_report_file_response(str(match["file_name"]), inline=inline)
 
 
 @router.post("/{task_id}/approve")

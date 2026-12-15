@@ -9,7 +9,13 @@ from agents.executor import run_executor_agent
 from agents.planner import run_planner_agent
 from agents.research import run_research_agent
 from agents.verifier import run_verifier_agent
-from services.gemini_client import GeminiError, TokenUsage, model_call_budget_var
+from services.gemini_client import (
+    GeminiError,
+    StageBudgetPolicy,
+    TokenUsage,
+    model_call_budget_var,
+    stage_policy_var,
+)
 from workflows.state import AgentState
 
 ALL_AGENTS = ["planner", "research", "analysis", "executor", "verifier"]
@@ -38,7 +44,7 @@ def _accumulate_usage(state: AgentState, usage: TokenUsage, model: str) -> dict:
 def _budget_exhausted(state: AgentState) -> bool:
     budget = model_call_budget_var.get()
     used = max(state.get("model_calls", 0), budget.used if budget is not None else 0)
-    return used >= state.get("max_model_calls", 10)
+    return used >= state.get("max_model_calls", 12)
 
 
 def _snapshot_from_state(state: AgentState, updates: dict) -> dict:
@@ -69,7 +75,7 @@ def _snapshot_from_state(state: AgentState, updates: dict) -> dict:
         "revision_count": merged.get("revision_count", 0),
         "max_revisions": merged.get("max_revisions", 1),
         "model_calls": merged.get("model_calls", 0),
-        "max_model_calls": merged.get("max_model_calls", 10),
+        "max_model_calls": merged.get("max_model_calls", 12),
         "prompt_tokens": merged.get("prompt_tokens", 0),
         "candidates_tokens": merged.get("candidates_tokens", 0),
         "total_tokens": merged.get("total_tokens", 0),
@@ -105,11 +111,21 @@ def build_agentos_graph(
             return abort  # type: ignore[return-value]
 
         await _emit("agent_start", "planner", {"message": "Analyzing objective & selecting agents/tools..."})
+        tok = stage_policy_var.set(
+            StageBudgetPolicy(
+                stage_name="planner",
+                max_stage_calls=3,
+                reserve_downstream=4,
+                preferred_primary_attempts=2,
+            )
+        )
         try:
             plan, usage, model = await run_planner_agent(state)
         except GeminiError as exc:
             await _emit("agent_failed", "planner", {"message": str(exc)})
             return {"error_message": str(exc)}
+        finally:
+            stage_policy_var.reset(tok)
 
         from tools import tool_registry
 
@@ -179,11 +195,23 @@ def build_agentos_graph(
             return abort  # type: ignore[return-value]
 
         await _emit("agent_start", "research", {"message": "Executing web research & organizing sources..."})
+        selected = state.get("selected_agents", [])
+        downstream_reserve = 3 if "analysis" in selected else 2
+        tok = stage_policy_var.set(
+            StageBudgetPolicy(
+                stage_name="research",
+                max_stage_calls=3,
+                reserve_downstream=downstream_reserve,
+                preferred_primary_attempts=2,
+            )
+        )
         try:
             findings, usage, model, sources = await run_research_agent(state)
         except GeminiError as exc:
             await _emit("agent_failed", "research", {"message": str(exc)})
             return {"error_message": str(exc)}
+        finally:
+            stage_policy_var.reset(tok)
 
         updates = {
             "research_findings": findings.model_dump(),
@@ -207,11 +235,21 @@ def build_agentos_graph(
             return abort  # type: ignore[return-value]
 
         await _emit("agent_start", "analysis", {"message": "Running deterministic dataset analysis & charts..."})
+        tok = stage_policy_var.set(
+            StageBudgetPolicy(
+                stage_name="analysis",
+                max_stage_calls=2,
+                reserve_downstream=2,
+                preferred_primary_attempts=2,
+            )
+        )
         try:
             insights, usage, model, analysis_results, charts_meta = await run_analysis_agent(state)
         except GeminiError as exc:
             await _emit("agent_failed", "analysis", {"message": str(exc)})
             return {"error_message": str(exc)}
+        finally:
+            stage_policy_var.reset(tok)
 
         updates = {
             "analysis_insights": insights.model_dump(),
@@ -269,11 +307,21 @@ def build_agentos_graph(
                 "message": "Revising structured deliverable & reports..." if is_revision else "Generating structured deliverable & report files..."
             },
         )
+        tok = stage_policy_var.set(
+            StageBudgetPolicy(
+                stage_name="executor",
+                max_stage_calls=4,
+                reserve_downstream=1,
+                preferred_primary_attempts=2,
+            )
+        )
         try:
             output, usage, model, generated_artifacts = await run_executor_agent(state)
         except GeminiError as exc:
             await _emit("agent_failed", "executor", {"message": str(exc)})
             return {"error_message": str(exc)}
+        finally:
+            stage_policy_var.reset(tok)
 
         updates = {
             "draft_output": output.model_dump(),
@@ -301,6 +349,14 @@ def build_agentos_graph(
             return abort  # type: ignore[return-value]
 
         await _emit("agent_start", "verifier", {"message": "Validating output, citations, metrics & artifacts..."})
+        tok = stage_policy_var.set(
+            StageBudgetPolicy(
+                stage_name="verifier",
+                max_stage_calls=3,
+                reserve_downstream=0,
+                preferred_primary_attempts=2,
+            )
+        )
         try:
             verification, usage, model = await run_verifier_agent(state)
         except GeminiError as exc:
@@ -309,16 +365,20 @@ def build_agentos_graph(
                 "error_message": str(exc),
                 "current_agent": "verifier",
             }
+        finally:
+            stage_policy_var.reset(tok)
 
+        budget = model_call_budget_var.get()
         current_revisions = state.get("revision_count", 0)
         max_revisions = state.get("max_revisions", 1)
-        next_calls = state.get("model_calls", 0) + 1
-        max_calls = state.get("max_model_calls", 10)
+        next_calls = max(state.get("model_calls", 0) + 1, budget.used if budget is not None else 0)
+        max_calls = state.get("max_model_calls", 12)
 
+        # Require at least 2 calls left (1 for revision Executor + 1 for re-Verification)
         will_revise = (
             not verification.passed
             and current_revisions < max_revisions
-            and next_calls < max_calls
+            and (next_calls + 2) <= max_calls
         )
 
         if will_revise:

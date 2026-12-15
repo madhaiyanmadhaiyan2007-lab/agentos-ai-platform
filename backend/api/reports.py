@@ -31,6 +31,7 @@ def _to_report_out(row: GeneratedReport) -> ReportSummaryOut:
         summary=row.summary,
         sections=row.sections,
         is_demo=row.is_demo,
+        is_unverified="[Unverified Draft]" in (row.title or ""),
         size_bytes=row.size_bytes,
         created_at=row.created_at,
         download_url=f"/api/reports/{row.id}/download",
@@ -67,26 +68,9 @@ def get_chart_image(
     )
 
 
-@router.get("/{report_id}/download")
-def download_report(
-    report_id: str,
-    inline: bool = False,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> FileResponse:
-    """Safely stream an authorized PDF, Excel, or Markdown report artifact."""
-    row = db.get(GeneratedReport, report_id)
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
-    assert_resource_access(
-        current_user,
-        owner_id=row.owner_id,
-        tenant_id=row.tenant_id,
-        allow_legacy_unowned=True,
-        resource_label="report",
-    )
-
-    file_path = resolve_safe_path(get_output_root(), row.file_name)
+def build_report_file_response(file_name: str, *, inline: bool = False) -> FileResponse:
+    """Validate storage path & extension and return a security-hardened FileResponse."""
+    file_path = resolve_safe_path(get_output_root(), file_name)
     ext = file_path.suffix.lower()
     if ext not in MEDIA_TYPES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Report file type is not permitted.")
@@ -108,8 +92,29 @@ def download_report(
 
     return FileResponse(
         path=str(file_path),
-        filename=row.file_name,
+        filename=file_name,
         media_type=media_type,
         content_disposition_type=disposition,
         headers=headers,
     )
+
+
+@router.get("/{report_id}/download")
+def download_report(
+    report_id: str,
+    inline: bool = False,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """Safely stream an authorized PDF, Excel, or Markdown report artifact."""
+    row = db.get(GeneratedReport, report_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+    assert_resource_access(
+        current_user,
+        owner_id=row.owner_id,
+        tenant_id=row.tenant_id,
+        allow_legacy_unowned=True,
+        resource_label="report",
+    )
+    return build_report_file_response(row.file_name, inline=inline)

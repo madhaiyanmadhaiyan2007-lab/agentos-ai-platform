@@ -57,6 +57,49 @@ const PIE_COLORS: Record<TaskCategory, string> = {
   "Project Planning": "#10B981",
 };
 
+function classifyFailureBadge(errorMessage?: string | null): { label: string; toneClass: string } {
+  const lower = (errorMessage ?? "").toLowerCase();
+  if (
+    lower.includes("budget exhausted") ||
+    lower.includes("call limit") ||
+    lower.includes("call cap") ||
+    lower.includes("call allowance")
+  ) {
+    return {
+      label: "Model Budget Exhausted",
+      toneClass: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+    };
+  }
+  if (lower.includes("503") || lower.includes("502") || lower.includes("504") || lower.includes("high demand") || lower.includes("unavailable")) {
+    return {
+      label: "Gemini 503 Unavailable",
+      toneClass: "border-rose-400/40 bg-rose-500/15 text-rose-200",
+    };
+  }
+  if (lower.includes("429") || lower.includes("rate limit") || lower.includes("quota")) {
+    return {
+      label: "Rate Limit (429)",
+      toneClass: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+    };
+  }
+  if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("network")) {
+    return {
+      label: "Network / Timeout",
+      toneClass: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+    };
+  }
+  if (lower.includes("401") || lower.includes("403") || lower.includes("authentication")) {
+    return {
+      label: "Auth Error (401/403)",
+      toneClass: "border-rose-400/40 bg-rose-500/15 text-rose-200",
+    };
+  }
+  return {
+    label: "Execution Error",
+    toneClass: "border-rose-400/40 bg-rose-500/15 text-rose-200",
+  };
+}
+
 export const MissionControlPage: React.FC = () => {
   const {
     authUser,
@@ -785,22 +828,22 @@ export const MissionControlPage: React.FC = () => {
                               )}
                               <a
                                 href={dlUrl}
-                              download={rep.fileName}
-                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                                isPdf
-                                  ? "border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-                                  : isXlsx
-                                    ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                                    : "border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
-                              }`}
-                            >
-                              {isXlsx ? (
-                                <FileSpreadsheet className="h-3.5 w-3.5" />
-                              ) : (
-                                <Download className="h-3.5 w-3.5" />
-                              )}
-                              Download {isPdf ? "PDF" : isXlsx ? "Excel" : "Report"}
-                            </a>
+                                download={rep.fileName}
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                  isPdf
+                                    ? "border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                                    : isXlsx
+                                      ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                                      : "border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+                                }`}
+                              >
+                                {isXlsx ? (
+                                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Download className="h-3.5 w-3.5" />
+                                )}
+                                Download {isPdf ? "PDF" : isXlsx ? "Excel" : "Report"}
+                              </a>
                             </React.Fragment>
                           );
                         })}
@@ -809,45 +852,125 @@ export const MissionControlPage: React.FC = () => {
                   </div>
                 </div>
               ) : activeRun.status === "failed" ? (
-                <div className="flex-1 flex flex-col justify-between rounded-xl border border-rose-500/40 bg-rose-950/25 p-3.5 text-xs text-rose-200 space-y-2.5">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-rose-300">
-                        {activeRun.canResumeVerification ? "Verification Paused / Failed" : "Execution Failed"}
-                      </span>
-                      {activeRun.draftPreview && (
-                        <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                          Unverified Draft Preserved
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-rose-200/90 leading-relaxed">
-                      {activeRun.errorMessage || "Execution halted with an error."}
-                    </p>
-                    {activeRun.draftPreview?.title && (
-                      <div className="rounded-lg border border-slate-800 bg-[#080B16]/80 p-2.5 text-slate-300">
-                        <p className="font-semibold text-white truncate">{activeRun.draftPreview.title}</p>
-                        {activeRun.draftPreview.summary && (
-                          <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">
-                            {activeRun.draftPreview.summary}
-                          </p>
+                (() => {
+                  const failureBadge = classifyFailureBadge(activeRun.errorMessage);
+                  const hasDraftContent = Boolean(
+                    activeRun.draftPreview || (activeRun.reports && activeRun.reports.length > 0)
+                  );
+                  return (
+                    <div className="flex-1 flex flex-col justify-between rounded-xl border border-rose-500/40 bg-rose-950/25 p-3.5 text-xs text-rose-200 space-y-2.5">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-rose-300">
+                              {activeRun.canResumeVerification ? "Verification Paused / Failed" : "Execution Failed"}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${failureBadge.toneClass}`}
+                            >
+                              {failureBadge.label}
+                            </span>
+                          </div>
+                          {hasDraftContent && (
+                            <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                              Unverified Draft Preserved
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-rose-200/90 leading-relaxed">
+                          {activeRun.errorMessage || "Execution halted with an error."}
+                        </p>
+                        {activeRun.draftPreview?.title && (
+                          <div className="rounded-lg border border-slate-800 bg-[#080B16]/80 p-2.5 text-slate-300">
+                            <p className="font-semibold text-white truncate">{activeRun.draftPreview.title}</p>
+                            {activeRun.draftPreview.summary && (
+                              <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">
+                                {activeRun.draftPreview.summary}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {((activeRun.draftPreview?.artifacts && activeRun.draftPreview.artifacts.length > 0) ||
+                          (activeRun.reports && activeRun.reports.length > 0)) && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {(activeRun.draftPreview?.artifacts && activeRun.draftPreview.artifacts.length > 0
+                              ? activeRun.draftPreview.artifacts.map((a) => ({
+                                  id: a.id,
+                                  format: a.format,
+                                  fileName: a.file_name,
+                                  title: a.title || activeRun.draftPreview?.title || "Unverified Draft",
+                                  downloadUrl:
+                                    a.download_url ?? `/api/tasks/${activeRun.id}/draft-artifacts/${a.id}/download`,
+                                }))
+                              : (activeRun.reports ?? []).map((r) => ({
+                                  id: r.id,
+                                  format: r.format,
+                                  fileName: r.fileName,
+                                  title: r.title,
+                                  downloadUrl: r.downloadUrl ?? `/api/reports/${r.id}/download`,
+                                }))
+                            ).map((rep) => {
+                              const isPdf = rep.format.toUpperCase() === "PDF" || rep.fileName?.endsWith(".pdf");
+                              const isXlsx = rep.format.toUpperCase() === "XLSX" || rep.fileName?.endsWith(".xlsx");
+                              const dlUrl = rep.downloadUrl;
+                              const inlineUrl = `${dlUrl}${dlUrl.includes("?") ? "&" : "?"}inline=true`;
+                              return (
+                                <React.Fragment key={rep.id}>
+                                  {isPdf && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewPdf({
+                                          title: `${rep.title} (Unverified Draft)`,
+                                          inlineUrl,
+                                          downloadUrl: dlUrl,
+                                          fileName: rep.fileName ?? `${rep.id}.pdf`,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors"
+                                    >
+                                      <Eye className="h-3.5 w-3.5" />
+                                      Preview Draft PDF
+                                    </button>
+                                  )}
+                                  <a
+                                    href={dlUrl}
+                                    download={rep.fileName}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-amber-400/40 transition-colors"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    Download Draft {isPdf ? "PDF" : isXlsx ? "Excel" : "Report"}
+                                  </a>
+                                </React.Fragment>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                  {activeRun.canResumeVerification && (
-                    <div className="flex items-center justify-end pt-1 border-t border-rose-500/20">
-                      <button
-                        type="button"
-                        onClick={() => void resumeActiveVerification()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 transition-all"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Retry Verification
-                      </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-rose-500/20">
+                        <span className="text-[11px] text-slate-400">
+                          {activeRun.modelUsage?.model_calls !== undefined
+                            ? `Model calls used: ${activeRun.modelUsage.model_calls}${
+                                activeRun.modelUsage.max_model_calls
+                                  ? `/${activeRun.modelUsage.max_model_calls}`
+                                  : " calls"
+                              }`
+                            : "Earlier agent outputs preserved cleanly"}
+                        </span>
+                        {activeRun.canResumeVerification && canOperate && (
+                          <button
+                            type="button"
+                            onClick={() => void resumeActiveVerification()}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 transition-all"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Retry Verification
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
+                  );
+                })()
               ) : (
                 <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
                   Run ended with status: <strong className="ml-1 text-slate-200">{activeRun.status}</strong>

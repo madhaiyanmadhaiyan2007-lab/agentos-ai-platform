@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     live_ai_admin_only: bool = True
     max_live_tasks_per_day: int = 15
     max_workflow_retries: int = 2
-    max_model_calls_per_task: int = 10
+    max_model_calls_per_task: int = 12
     gemini_max_attempts: int = 3
     request_timeout_seconds: int = 45
     workflow_timeout_seconds: int = 120

@@ -222,11 +222,13 @@ export interface GeneratedOutputArtifact {
   sections: { heading: string; content: string }[];
   createdAt: string;
   isDemo: boolean;
+  isUnverified?: boolean;
 }
 
 export interface ModelUsageMetadata {
   model?: string;
   model_calls?: number;
+  max_model_calls?: number;
   prompt_tokens?: number;
   candidates_tokens?: number;
   total_tokens?: number;
@@ -260,6 +262,14 @@ export interface ExecutionRecord {
   draftPreview?: {
     title?: string;
     summary?: string;
+    artifacts?: {
+      id: string;
+      format: string;
+      file_name?: string;
+      size_bytes?: number;
+      title?: string;
+      download_url?: string;
+    }[];
   } | null;
   retryNotice?: string | null;
   selectedTools?: string[] | null;

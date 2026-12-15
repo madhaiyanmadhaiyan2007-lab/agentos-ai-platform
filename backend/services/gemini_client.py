@@ -33,6 +33,21 @@ deadline_var: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
 )
 
 
+@dataclass(frozen=True)
+class StageBudgetPolicy:
+    """Per-stage call budget and fallback preference inside multi-agent workflows."""
+
+    stage_name: str
+    max_stage_calls: Optional[int] = None
+    reserve_downstream: int = 0
+    preferred_primary_attempts: Optional[int] = None
+
+
+stage_policy_var: contextvars.ContextVar[Optional[StageBudgetPolicy]] = contextvars.ContextVar(
+    "agentos_stage_policy", default=None
+)
+
+
 @dataclass
 class ModelCallBudget:
     """Cumulative per-task LLM call tracker including retries, fallbacks, and resumes."""
@@ -40,11 +55,56 @@ class ModelCallBudget:
     used: int = 0
     limit: int = 10
 
-    def consume(self) -> int:
+    def remaining(self) -> int:
+        return max(0, self.limit - self.used)
+
+    def would_exceed_reserve(
+        self,
+        policy: Optional[StageBudgetPolicy] = None,
+        *,
+        stage_used: int = 0,
+    ) -> bool:
+        """Return True if consuming another call now would starve reserved downstream agents."""
+        if self.used >= self.limit:
+            return True
+        if policy is None:
+            return False
+        if policy.max_stage_calls is not None and stage_used >= policy.max_stage_calls:
+            return True
+        reserve = policy.reserve_downstream if self.limit >= 6 else 0
+        if reserve > 0 and stage_used > 0 and (self.used + reserve) >= self.limit:
+            return True
+        if reserve > 0 and stage_used == 0 and (self.used + reserve) >= self.limit:
+            # Allow the initial stage call only if at least 1 call remains beyond higher-priority need
+            return (self.limit - self.used) <= reserve and policy.stage_name in {"analysis"}
+        return False
+
+    def consume(
+        self,
+        policy: Optional[StageBudgetPolicy] = None,
+        *,
+        stage_used: int = 0,
+    ) -> int:
         if self.used >= self.limit:
             raise GeminiBudgetExceededError(
                 f"Per-task model call limit reached ({self.used}/{self.limit} calls including retries/resumes)."
             )
+        if policy is not None:
+            if policy.max_stage_calls is not None and stage_used >= policy.max_stage_calls:
+                raise GeminiBudgetExceededError(
+                    f"Stage '{policy.stage_name}' reached its stage call allowance "
+                    f"({stage_used}/{policy.max_stage_calls}; task budget {self.used}/{self.limit} used) "
+                    "to reserve calls for downstream agents."
+                )
+            reserve = policy.reserve_downstream if self.limit >= 6 else 0
+            if reserve > 0 and (self.used + reserve) >= self.limit:
+                # For critical Executor, never block its first call when at least 1 call exists;
+                # for earlier stages (Planner/Research/Analysis), protect Executor+Verifier calls.
+                if not (policy.stage_name == "executor" and stage_used == 0):
+                    raise GeminiBudgetExceededError(
+                        f"Reserved remaining model calls ({self.limit - self.used} left of {self.limit}) "
+                        f"for downstream agents instead of further '{policy.stage_name}' attempts."
+                    )
         self.used += 1
         return self.used
 
@@ -307,26 +367,41 @@ class GeminiClientService:
         temperature: float = 0.2,
         max_output_tokens: int = 1600,
     ) -> Tuple[T, TokenUsage, str]:
-        """Call Gemini with max 3 attempts, exponential backoff + jitter, Retry-After, and optional fallback."""
+        """Call Gemini with bounded retries, jitter, Retry-After, stage budget reserve, and fallback."""
         client, primary_model, fallback_model, secret, timeout_s, max_attempts = self._build_client()
         deadline = deadline_var.get()
+        policy = stage_policy_var.get()
+        budget = model_call_budget_var.get()
 
         def _remaining_budget() -> float:
             if deadline is None:
                 return float(timeout_s)
             return deadline - time.monotonic()
 
+        effective_max_attempts = max_attempts
+        if fallback_model and policy is not None and policy.preferred_primary_attempts is not None:
+            effective_max_attempts = min(effective_max_attempts, max(1, policy.preferred_primary_attempts))
+
         last_error: Optional[GeminiError] = None
         last_status_code: Optional[int] = None
+        stage_used = 0
+        switch_to_fallback_immediately = False
 
-        for attempt in range(1, max_attempts + 1):
+        for attempt in range(1, effective_max_attempts + 1):
             remaining = _remaining_budget()
             if remaining <= 0.5:
                 raise GeminiNetworkError("Overall workflow execution timeout exceeded.")
 
-            budget = model_call_budget_var.get()
             if budget is not None:
-                budget.consume()
+                try:
+                    budget.consume(policy, stage_used=stage_used)
+                    stage_used += 1
+                except GeminiBudgetExceededError as budget_exc:
+                    if last_error is not None and isinstance(
+                        last_error, (GeminiNetworkError, GeminiRateLimitError, GeminiModelUnavailableError)
+                    ):
+                        raise last_error from budget_exc
+                    raise
 
             call_timeout = min(float(timeout_s) + 2.0, remaining)
             try:
@@ -345,7 +420,7 @@ class GeminiClientService:
                         {
                             "event": "recovered",
                             "attempt": attempt,
-                            "max_attempts": max_attempts,
+                            "max_attempts": effective_max_attempts,
                             "model": primary_model,
                         }
                     )
@@ -354,15 +429,15 @@ class GeminiClientService:
                 last_error = GeminiError(
                     f"Model returned invalid structured output for {schema_cls.__name__}."
                 )
-                logger.warning("Gemini schema parse attempt %d/%d failed", attempt, max_attempts)
-                if attempt < max_attempts:
+                logger.warning("Gemini schema parse attempt %d/%d failed", attempt, effective_max_attempts)
+                if attempt < effective_max_attempts:
                     delay = compute_backoff_delay(attempt, base_seconds=0.6)
                     if _remaining_budget() - delay > 1.0:
                         await self._notify_retry(
                             {
                                 "event": "retrying",
                                 "attempt": attempt,
-                                "max_attempts": max_attempts,
+                                "max_attempts": effective_max_attempts,
                                 "delay_seconds": round(delay, 2),
                                 "status_code": None,
                                 "model": primary_model,
@@ -377,10 +452,24 @@ class GeminiClientService:
                 last_error = classified
                 last_status_code = code
 
+                # Switch directly to verified fallback if configured and primary model is unavailable (404)
+                if code == 404 and fallback_model:
+                    switch_to_fallback_immediately = True
+                    break
+
                 if not is_transient:
                     raise classified from exc
 
-                if attempt < max_attempts:
+                if attempt < effective_max_attempts:
+                    # If fallback exists and budget only has room for 1 more stage/task call, use it on fallback instead of retrying primary.
+                    if (
+                        fallback_model
+                        and budget is not None
+                        and budget.would_exceed_reserve(policy, stage_used=stage_used + 1)
+                    ):
+                        switch_to_fallback_immediately = True
+                        break
+
                     delay = compute_backoff_delay(attempt, retry_after=retry_after)
                     remaining_after = _remaining_budget() - delay
                     if remaining_after <= 1.0:
@@ -391,7 +480,7 @@ class GeminiClientService:
                         {
                             "event": "retrying",
                             "attempt": attempt,
-                            "max_attempts": max_attempts,
+                            "max_attempts": effective_max_attempts,
                             "delay_seconds": round(delay, 2),
                             "status_code": code,
                             "model": primary_model,
@@ -401,13 +490,24 @@ class GeminiClientService:
                     await asyncio.sleep(delay)
                     continue
 
-        # Bounded optional non-paid fallback attempt ONLY after primary transient retries exhaust
-        if fallback_model and last_error is not None and not isinstance(last_error, GeminiBudgetExceededError):
+        # Bounded optional non-paid fallback attempt after primary retries/unavailability
+        if (
+            fallback_model
+            and last_error is not None
+            and (switch_to_fallback_immediately or not isinstance(last_error, GeminiBudgetExceededError))
+        ):
             remaining = _remaining_budget()
             if remaining > 4.0:
-                budget = model_call_budget_var.get()
                 if budget is not None:
-                    budget.consume()
+                    try:
+                        budget.consume(policy, stage_used=stage_used)
+                        stage_used += 1
+                    except GeminiBudgetExceededError as budget_exc:
+                        if isinstance(
+                            last_error, (GeminiNetworkError, GeminiRateLimitError, GeminiModelUnavailableError)
+                        ):
+                            raise last_error from budget_exc
+                        raise
                 await self._notify_retry(
                     {
                         "event": "fallback_model",
@@ -431,8 +531,8 @@ class GeminiClientService:
                     await self._notify_retry(
                         {
                             "event": "recovered",
-                            "attempt": max_attempts + 1,
-                            "max_attempts": max_attempts,
+                            "attempt": stage_used,
+                            "max_attempts": effective_max_attempts,
                             "model": fallback_model,
                         }
                     )

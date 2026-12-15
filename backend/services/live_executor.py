@@ -70,23 +70,57 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _format_user_friendly_error(raw_error: str, has_draft: bool) -> str:
+def _format_user_friendly_error(
+    raw_error: str,
+    has_draft: bool,
+    *,
+    can_resume: bool = True,
+    used_calls: Optional[int] = None,
+    max_calls: Optional[int] = None,
+) -> str:
     lower = raw_error.lower()
-    if "503" in lower or "high demand" in lower or "unavailable" in lower:
-        base = "Gemini AI is temporarily experiencing high demand (503) and retries were exhausted."
+    is_budget_error = (
+        "model call limit" in lower
+        or "call cap" in lower
+        or "call allowance" in lower
+        or "reserved remaining model calls" in lower
+    )
+    if is_budget_error:
+        if used_calls is not None and max_calls is not None:
+            base = (
+                f"Task model call budget exhausted ({used_calls}/{max_calls} calls including retries). "
+                "Earlier Gemini transient errors or retries consumed the per-task allowance."
+            )
+        else:
+            base = "Task model call budget exhausted (per-task call allowance reached after retries)."
+    elif "503" in lower or "502" in lower or "504" in lower or "high demand" in lower or "unavailable" in lower:
+        base = "Gemini AI is temporarily unavailable (HTTP 503/5xx high demand) and bounded retries were exhausted."
     elif "429" in lower or "rate limit" in lower or "quota" in lower:
-        base = "Gemini API rate limit or quota was reached (429)."
-    elif "timed out" in lower or "timeout" in lower:
-        base = "Gemini API request exceeded the execution timeout limit."
+        base = "Gemini API rate limit or daily quota was reached (HTTP 429)."
+    elif "timed out" in lower or "timeout" in lower or "network communication" in lower:
+        base = "Gemini API request failed due to a network timeout or connection error."
     elif "401" in lower or "403" in lower or "authentication" in lower:
-        base = "Gemini API authentication failed (401/403). Please verify GEMINI_API_KEY in backend .env."
+        base = "Gemini API authentication failed (HTTP 401/403). Please verify GEMINI_API_KEY in backend .env."
     elif "404" in lower:
-        base = f"Configured Gemini model is unavailable: {raw_error}"
+        base = f"Configured Gemini model is unavailable (HTTP 404): {raw_error}"
     else:
         base = raw_error
 
     if has_draft:
-        return f"{base} Completed earlier agent outputs were preserved—you can safely retry verification."
+        if can_resume:
+            return (
+                f"{base} Completed earlier agent outputs and any generated draft report were preserved"
+                "—you can safely retry verification."
+            )
+        if used_calls is not None and max_calls is not None:
+            return (
+                f"{base} Earlier agent outputs and any generated draft report were preserved (unverified), "
+                f"and retry verification is disabled because the task budget ({used_calls}/{max_calls}) is full."
+            )
+        return (
+            f"{base} Earlier agent outputs and any generated draft report were preserved (unverified), "
+            "and retry verification is disabled because the task budget is full."
+        )
     return base
 
 
@@ -290,6 +324,132 @@ class LiveLangGraphExecutor:
                 "completed_at": completed_at.isoformat(),
             },
         )
+
+    async def _refresh_artifacts(
+        self,
+        *,
+        task_id: str,
+        state_data: dict[str, Any],
+        title: str,
+        resolved_category: str,
+        summary: str,
+        sections: list[dict[str, Any]],
+        recommendations: list[str],
+        artifacts_list: list[dict[str, Any]],
+        verification_status: str,
+        verification_notes: list[str],
+        verification_score: Any,
+        verification_summary: str,
+        model_name: str,
+    ) -> None:
+        sources_list = state_data.get("research_sources") or []
+        analysis_data = state_data.get("analysis_results")
+        charts_list = state_data.get("charts_metadata") or []
+        stored_csv = state_data.get("attached_stored_filename")
+        objective = state_data.get("instruction") or ""
+
+        for art in artifacts_list:
+            fmt = art.get("format")
+            if fmt == "PDF":
+                try:
+                    pdf_out, _ = await tool_registry.invoke(
+                        "pdf_report_generator",
+                        {
+                            "task_id": task_id,
+                            "report_id": art["id"],
+                            "title": title,
+                            "objective": objective,
+                            "category": resolved_category,
+                            "summary": summary,
+                            "sections": sections,
+                            "recommendations": recommendations,
+                            "sources": sources_list,
+                            "analysis_data": analysis_data,
+                            "charts": charts_list,
+                            "verification_status": verification_status,
+                            "verification_notes": verification_notes,
+                            "model_name": model_name,
+                        },
+                    )
+                    if getattr(pdf_out, "ok", False):
+                        art["size_bytes"] = pdf_out.size_bytes
+                except ToolExecutionError:
+                    logger.warning("Failed to refresh PDF %s with status %s", art["id"], verification_status)
+            elif fmt == "XLSX":
+                try:
+                    xlsx_out, _ = await tool_registry.invoke(
+                        "excel_report_generator",
+                        {
+                            "task_id": task_id,
+                            "report_id": art["id"],
+                            "title": title,
+                            "objective": objective,
+                            "category": resolved_category,
+                            "summary": summary,
+                            "recommendations": recommendations,
+                            "sources": sources_list,
+                            "analysis_data": analysis_data,
+                            "stored_csv_filename": stored_csv,
+                            "verification_status": verification_status,
+                            "verification_score": verification_score,
+                            "verification_summary": verification_summary,
+                            "model_name": model_name,
+                        },
+                    )
+                    if getattr(xlsx_out, "ok", False):
+                        art["size_bytes"] = xlsx_out.size_bytes
+                except ToolExecutionError:
+                    logger.warning("Failed to refresh Excel %s with status %s", art["id"], verification_status)
+
+    def _upsert_reports(
+        self,
+        db: Any,
+        task: Task,
+        artifacts_list: list[dict[str, Any]],
+        *,
+        title: str,
+        summary: str,
+        sections: list[dict[str, Any]],
+        completed_at: Any,
+        mark_unverified: bool,
+    ) -> None:
+        stored_summary = (
+            summary
+            if not mark_unverified or summary.startswith("[UNVERIFIED DRAFT]")
+            else f"[UNVERIFIED DRAFT] {summary}"
+        )
+        for art in artifacts_list:
+            base_title = (art.get("title") or title).replace(" [Unverified Draft]", "").strip() or title
+            stored_title = f"{base_title} [Unverified Draft]" if mark_unverified else base_title
+            existing = db.get(GeneratedReport, art["id"])
+            if existing is not None and existing.task_id == task.id:
+                existing.title = stored_title
+                existing.category = task.category
+                existing.format = art["format"]
+                existing.file_name = art["file_name"]
+                existing.summary = stored_summary
+                existing.sections = sections
+                existing.is_demo = False
+                existing.size_bytes = art["size_bytes"]
+                existing.created_at = completed_at
+            else:
+                db.add(
+                    GeneratedReport(
+                        id=art["id"],
+                        owner_id=task.owner_id,
+                        tenant_id=task.tenant_id,
+                        task_id=task.id,
+                        title=stored_title,
+                        category=task.category,
+                        format=art["format"],
+                        file_name=art["file_name"],
+                        summary=stored_summary,
+                        sections=sections,
+                        is_demo=False,
+                        size_bytes=art["size_bytes"],
+                        created_at=completed_at,
+                    )
+                )
 
     async def _run_graph_pipeline(
         self,
@@ -756,9 +916,11 @@ class LiveLangGraphExecutor:
             completed_at = utc_now()
             total_dur = round((completed_at - started_at).total_seconds(), 2)
             used_calls = max(int(final_state.get("model_calls", 0) or 0), budget.used)
+            model_name = final_state.get("model_name", settings.gemini_model)
             usage_payload = {
-                "model": final_state.get("model_name", settings.gemini_model),
+                "model": model_name,
                 "model_calls": used_calls,
+                "max_model_calls": settings.max_model_calls_per_task,
                 "prompt_tokens": final_state.get("prompt_tokens", 0),
                 "candidates_tokens": final_state.get("candidates_tokens", 0),
                 "total_tokens": final_state.get("total_tokens", 0),
@@ -767,22 +929,73 @@ class LiveLangGraphExecutor:
 
             with db_session_scope() as db:
                 task = db.get(Task, task_id)
-                if task:
-                    preserved_draft = (task.workflow_state or {}).get("draft_output") or final_state.get("draft_output")
-                    has_draft = bool(preserved_draft)
-                    budget_hit = used_calls >= settings.max_model_calls_per_task
-                    friendly_err = _format_user_friendly_error(raw_err, has_draft=has_draft)
+                saved_wf = dict(task.workflow_state) if (task and task.workflow_state) else {}
+            preserved_draft = saved_wf.get("draft_output") or final_state.get("draft_output")
+            draft_artifacts = list(
+                final_state.get("generated_artifacts") or saved_wf.get("generated_artifacts") or []
+            )
+            has_draft = bool(preserved_draft)
+            budget_hit = used_calls >= settings.max_model_calls_per_task
+            can_resume = bool(has_draft and not budget_hit)
+            friendly_err = _format_user_friendly_error(
+                raw_err,
+                has_draft=has_draft,
+                can_resume=can_resume,
+                used_calls=used_calls,
+                max_calls=settings.max_model_calls_per_task,
+            )
 
+            # Stamp preserved PDF/Excel artifacts honestly as Unverified Draft so they can be inspected/downloaded
+            resolved_cat = (
+                final_state.get("classified_category")
+                or saved_wf.get("classified_category")
+                or final_state.get("requested_category")
+                or "Research"
+            )
+            if has_draft and draft_artifacts and isinstance(preserved_draft, dict):
+                draft_title = preserved_draft.get("title") or "Execution Draft"
+                draft_summary = preserved_draft.get("summary") or "Unverified execution draft."
+                draft_sections = preserved_draft.get("sections") or [{"heading": "Summary", "content": draft_summary}]
+                draft_recs = preserved_draft.get("recommendations") or []
+                draft_ver_status = (
+                    "Unverified Draft (Model Budget Exhausted)"
+                    if budget_hit
+                    else "Unverified Draft (Verification Halted)"
+                )
+                draft_ver_notes = [
+                    friendly_err,
+                    "Automated Verifier audit has NOT signed off on this draft.",
+                ]
+                await self._refresh_artifacts(
+                    task_id=task_id,
+                    state_data={**saved_wf, **final_state},
+                    title=draft_title,
+                    resolved_category=resolved_cat,
+                    summary=draft_summary,
+                    sections=draft_sections,
+                    recommendations=draft_recs,
+                    artifacts_list=draft_artifacts,
+                    verification_status=draft_ver_status,
+                    verification_notes=draft_ver_notes,
+                    verification_score=None,
+                    verification_summary=draft_ver_status,
+                    model_name=model_name,
+                )
+
+            with db_session_scope() as db:
+                task = db.get(Task, task_id)
+                if task:
                     task.status = "failed"
                     task.error_message = friendly_err
                     task.model_usage = usage_payload
                     if task.workflow_state:
                         wf_copy = dict(task.workflow_state)
                         wf_copy["model_calls"] = used_calls
+                        if draft_artifacts:
+                            wf_copy["generated_artifacts"] = draft_artifacts
                         task.workflow_state = wf_copy
                     task.completed_at = completed_at
                     task.duration_seconds = total_dur
-                    can_resume = bool(has_draft and not budget_hit)
                     if has_draft:
                         task.verification_result = {
                             "passed": False,
@@ -791,7 +1004,7 @@ class LiveLangGraphExecutor:
                             "issues": [friendly_err],
                             "verification_limitations": [
                                 (
-                                    "Per-task model call cap reached; resume disabled."
+                                    f"Per-task model call cap ({used_calls}/{settings.max_model_calls_per_task}) reached; resume disabled."
                                     if budget_hit
                                     else "Verification failed due to temporary API unavailability; draft remains unverified."
                                 )
@@ -802,14 +1015,22 @@ class LiveLangGraphExecutor:
                                 else "Unverified draft preserved. Retry verification when Gemini recovers."
                             ),
                         }
+                        if draft_artifacts and isinstance(preserved_draft, dict):
+                            task.result_payload = {
+                                "report_ids": [a["id"] for a in draft_artifacts],
+                                "execution_mode": "live",
+                                "unverified_draft": True,
+                                "plan_steps": saved_wf.get("plan_steps", []),
+                            }
                     for ag in task.agent_executions:
                         if ag.status in {"pending", "running"}:
                             ag.status = "idle"
-                            ag.message = "Halted due to upstream error"
+                            ag.message = (
+                                "Halted: task model call budget exhausted"
+                                if budget_hit
+                                else "Halted due to upstream error"
+                            )
                     _record_analytics_snapshot(db, task)
-                else:
-                    friendly_err = raw_err
-                    can_resume = False
 
             await event_bus.publish(
                 task_id,
@@ -819,6 +1040,9 @@ class LiveLangGraphExecutor:
                     "status": "failed",
                     "error_message": friendly_err,
                     "can_resume_verification": can_resume,
+                    "budget_exhausted": budget_hit,
+                    "model_usage": usage_payload,
+                    "report_ids": [a["id"] for a in draft_artifacts] if has_draft else [],
                     "duration_seconds": total_dur,
                 },
             )
@@ -860,63 +1084,21 @@ class LiveLangGraphExecutor:
         for lim in ver.get("verification_limitations") or []:
             ver_notes.append(f"Limitation: {lim}")
 
-        sources_list = final_state.get("research_sources") or []
-        analysis_data = final_state.get("analysis_results")
-        charts_list = final_state.get("charts_metadata") or []
-        stored_csv = final_state.get("attached_stored_filename")
-
-        for art in artifacts_list:
-            fmt = art.get("format")
-            if fmt == "PDF":
-                try:
-                    pdf_out, _ = await tool_registry.invoke(
-                        "pdf_report_generator",
-                        {
-                            "task_id": task_id,
-                            "report_id": art["id"],
-                            "title": title,
-                            "objective": final_state.get("instruction") or "",
-                            "category": resolved_category,
-                            "summary": summary,
-                            "sections": sections,
-                            "recommendations": recommendations,
-                            "sources": sources_list,
-                            "analysis_data": analysis_data,
-                            "charts": charts_list,
-                            "verification_status": final_ver_status,
-                            "verification_notes": ver_notes,
-                            "model_name": model_name,
-                        },
-                    )
-                    if getattr(pdf_out, "ok", False):
-                        art["size_bytes"] = pdf_out.size_bytes
-                except ToolExecutionError:
-                    logger.warning("Failed to refresh PDF %s with final verification status", art["id"])
-            elif fmt == "XLSX":
-                try:
-                    xlsx_out, _ = await tool_registry.invoke(
-                        "excel_report_generator",
-                        {
-                            "task_id": task_id,
-                            "report_id": art["id"],
-                            "title": title,
-                            "objective": final_state.get("instruction") or "",
-                            "category": resolved_category,
-                            "summary": summary,
-                            "recommendations": recommendations,
-                            "sources": sources_list,
-                            "analysis_data": analysis_data,
-                            "stored_csv_filename": stored_csv,
-                            "verification_status": final_ver_status,
-                            "verification_score": ver_score,
-                            "verification_summary": verification_summary,
-                            "model_name": model_name,
-                        },
-                    )
-                    if getattr(xlsx_out, "ok", False):
-                        art["size_bytes"] = xlsx_out.size_bytes
-                except ToolExecutionError:
-                    logger.warning("Failed to refresh Excel %s with final verification status", art["id"])
+        await self._refresh_artifacts(
+            task_id=task_id,
+            state_data=final_state,
+            title=title,
+            resolved_category=resolved_category,
+            summary=summary,
+            sections=sections,
+            recommendations=recommendations,
+            artifacts_list=artifacts_list,
+            verification_status=final_ver_status,
+            verification_notes=ver_notes,
+            verification_score=ver_score,
+            verification_summary=verification_summary,
+            model_name=model_name,
+        )
 
         # If neither PDF nor XLSX was generated by tools, emit structured Markdown deliverable
         if not artifacts_list:
@@ -945,6 +1127,7 @@ class LiveLangGraphExecutor:
         usage_payload = {
             "model": model_name,
             "model_calls": max(int(final_state.get("model_calls", 0) or 0), budget.used),
+            "max_model_calls": settings.max_model_calls_per_task,
             "prompt_tokens": final_state.get("prompt_tokens", 0),
             "candidates_tokens": final_state.get("candidates_tokens", 0),
             "total_tokens": final_state.get("total_tokens", 0),
@@ -971,26 +1154,19 @@ class LiveLangGraphExecutor:
                 task.result_payload = {
                     "report_ids": [a["id"] for a in artifacts_list],
                     "execution_mode": "live",
+                    "unverified_draft": False,
                     "plan_steps": final_state.get("plan_steps", []),
                 }
-                for art in artifacts_list:
-                    db.add(
-                        GeneratedReport(
-                            id=art["id"],
-                            owner_id=task.owner_id,
-                            tenant_id=task.tenant_id,
-                            task_id=task_id,
-                            title=art.get("title") or title,
-                            category=task.category,
-                            format=art["format"],
-                            file_name=art["file_name"],
-                            summary=summary,
-                            sections=sections,
-                            is_demo=False,
-                            size_bytes=art["size_bytes"],
-                            created_at=completed_at,
-                        )
-                    )
+                self._upsert_reports(
+                    db,
+                    task,
+                    artifacts_list,
+                    title=title,
+                    summary=summary,
+                    sections=sections,
+                    completed_at=completed_at,
+                    mark_unverified=False,
+                )
                 _record_analytics_snapshot(db, task)
 
         _record_audit_log(

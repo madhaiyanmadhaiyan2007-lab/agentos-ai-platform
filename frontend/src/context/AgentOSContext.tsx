@@ -152,6 +152,7 @@ function mapReport(r: ApiReportOut): GeneratedOutputArtifact {
     sections: r.sections,
     createdAt: r.created_at,
     isDemo: r.is_demo,
+    isUnverified: Boolean(r.is_unverified || r.title.includes("[Unverified Draft]")),
   };
 }
 

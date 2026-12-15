@@ -95,6 +95,7 @@ export interface ApiReportOut {
   summary: string;
   sections: { heading: string; content: string }[];
   is_demo: boolean;
+  is_unverified?: boolean;
   size_bytes: number;
   created_at: string;
   download_url: string | null;

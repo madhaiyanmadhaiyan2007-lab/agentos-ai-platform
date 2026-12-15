@@ -83,13 +83,13 @@ export const ReportsPage: React.FC = () => {
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold ${
-                            art.isDemo
+                            art.isDemo || art.isUnverified
                               ? "bg-amber-500/15 text-amber-300"
                               : "bg-emerald-500/15 text-emerald-300"
                           }`}
                         >
-                          {!art.isDemo && <CheckCircle2 className="h-3 w-3" />}
-                          {art.isDemo ? "DEMO" : "VERIFIED"}
+                          {!art.isDemo && !art.isUnverified && <CheckCircle2 className="h-3 w-3" />}
+                          {art.isDemo ? "DEMO" : art.isUnverified ? "UNVERIFIED DRAFT" : "VERIFIED"}
                         </span>
                       </div>
                     </div>
