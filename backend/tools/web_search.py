@@ -156,6 +156,63 @@ async def _search_wikipedia_fallback(query: str, max_results: int, timeout: floa
     return results
 
 
+async def _search_ddg_instant_fallback(query: str, max_results: int, timeout: float) -> List[SearchSource]:
+    """Fast official DuckDuckGo Instant Answer JSON API fallback (avoids HTML scraping tarpits)."""
+    params = {"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"}
+    headers = {
+        "User-Agent": "AgentOS/1.0 (https://github.com/madhaiyanmadhaiyan2007-lab/agentos-ai-platform)",
+        "Accept": "application/json",
+    }
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        resp = await client.get("https://api.duckduckgo.com/", params=params, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+
+    results: List[SearchSource] = []
+    abstract_url = (data.get("AbstractURL") or "").strip()
+    abstract_txt = sanitize_external_text(data.get("AbstractText") or "", 420)
+    heading = sanitize_external_text(data.get("Heading") or query, 180)
+    if abstract_url and abstract_txt and is_safe_public_url(abstract_url):
+        results.append(
+            SearchSource(
+                title=f"{heading} — Reference",
+                url=abstract_url,
+                snippet=abstract_txt,
+                published_date=None,
+                provider="duckduckgo_instant_fallback",
+                domain=urlparse(abstract_url).netloc.lower(),
+            )
+        )
+
+    for topic in data.get("RelatedTopics") or []:
+        if len(results) >= max_results:
+            break
+        if isinstance(topic, dict) and "Topics" in topic:
+            subtopics = topic.get("Topics") or []
+        else:
+            subtopics = [topic]
+        for sub in subtopics:
+            if not isinstance(sub, dict):
+                continue
+            href = (sub.get("FirstURL") or "").strip()
+            txt = sanitize_external_text(sub.get("Text") or "", 420)
+            if not href or not txt or not is_safe_public_url(href):
+                continue
+            results.append(
+                SearchSource(
+                    title=sanitize_external_text(txt.split(" - ")[0], 180) or heading,
+                    url=href,
+                    snippet=txt,
+                    published_date=None,
+                    provider="duckduckgo_instant_fallback",
+                    domain=urlparse(href).netloc.lower(),
+                )
+            )
+            if len(results) >= max_results:
+                break
+    return results
+
+
 async def _search_tavily(query: str, max_results: int, api_key: str, timeout: float) -> List[SearchSource]:
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
@@ -215,8 +272,9 @@ async def run_web_search(input_data: WebSearchInput) -> WebSearchOutput:
     """Execute bounded web search queries, deduplicate results, and handle provider errors gracefully."""
     settings = get_settings()
     provider = (settings.search_provider or "duckduckgo").strip().lower()
-    timeout = float(max(4, min(settings.search_timeout_seconds, 8)))
-    overall_budget = min(max(8.0, float(settings.search_timeout_seconds) + 4.0), 18.0)
+    per_attempt_cap = float(max(3, min(settings.search_timeout_seconds, 4)))
+    # Reserve ample margin below ToolRegistry's 25s hard cap and always save ~4.5s for async fallbacks
+    overall_budget = min(max(6.0, float(settings.search_timeout_seconds)), 13.0)
     deadline = time.monotonic() + overall_budget
     max_total = max(1, settings.max_search_results)
 
@@ -257,69 +315,108 @@ async def run_web_search(input_data: WebSearchInput) -> WebSearchOutput:
             if len(collected) >= max_total:
                 break
 
-    for raw_q in input_data.queries[:3]:
-        remaining = deadline - time.monotonic()
-        if remaining < 1.5:
-            last_error = last_error or "Search wall-clock budget reached before exhausting remaining queries."
-            break
-        q = sanitize_external_text(raw_q, 200)
-        if not q:
-            continue
-        executed_queries.append(q)
+    async def _run_pipeline() -> None:
+        nonlocal last_error, provider_used
+        fallback_reserve = 4.5 if settings.search_fallback_enabled else 0.5
+        primary_timed_out = False
 
-        for attempt in range(2):
+        for raw_q in input_data.queries[:2]:
             remaining = deadline - time.monotonic()
-            if remaining < 1.2:
-                last_error = last_error or "Search attempt skipped to stay within bounded timeout."
+            if remaining <= fallback_reserve + 1.0 or primary_timed_out:
                 break
-            attempt_timeout = min(timeout, max(1.5, remaining - 0.5))
-            try:
-                if provider == "tavily":
-                    hits = await _search_tavily(
-                        q, input_data.max_results_per_query, settings.tavily_api_key.strip(), attempt_timeout
-                    )
-                elif provider == "serper":
-                    hits = await _search_serper(
-                        q, input_data.max_results_per_query, settings.serper_api_key.strip(), attempt_timeout
-                    )
-                else:
-                    hits = await asyncio.wait_for(
-                        asyncio.to_thread(_search_duckduckgo_sync, q, input_data.max_results_per_query),
-                        timeout=attempt_timeout,
-                    )
+            q = sanitize_external_text(raw_q, 200)
+            if not q:
+                continue
+            executed_queries.append(q)
 
-                _collect_hits(hits)
-                break
-            except Exception as exc:
-                last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
-                logger.warning("Web search (%s) attempt %d failed for '%s': %s", provider, attempt + 1, q, last_error)
-                if attempt == 0:
-                    backoff = min(1.8, (0.45 * (2**attempt)) + random.uniform(0.05, 0.25))
-                    if (deadline - time.monotonic()) > (backoff + 2.5):
-                        await asyncio.sleep(backoff)
+            for attempt in range(2):
+                remaining = deadline - time.monotonic()
+                available_for_attempt = remaining - fallback_reserve
+                if available_for_attempt < 1.2:
+                    break
+                attempt_timeout = min(per_attempt_cap, max(1.2, available_for_attempt))
+                try:
+                    if provider == "tavily":
+                        hits = await _search_tavily(
+                            q, input_data.max_results_per_query, settings.tavily_api_key.strip(), attempt_timeout
+                        )
+                    elif provider == "serper":
+                        hits = await _search_serper(
+                            q, input_data.max_results_per_query, settings.serper_api_key.strip(), attempt_timeout
+                        )
                     else:
-                        break
+                        hits = await asyncio.wait_for(
+                            asyncio.to_thread(_search_duckduckgo_sync, q, input_data.max_results_per_query),
+                            timeout=attempt_timeout,
+                        )
 
-        if len(collected) >= max_total:
-            break
+                    _collect_hits(hits)
+                    break
+                except (TimeoutError, asyncio.TimeoutError) as exc:
+                    last_error = f"{type(exc).__name__}: timed out after {attempt_timeout:.1f}s"
+                    logger.warning("Web search (%s) attempt %d timed out for '%s'", provider, attempt + 1, q)
+                    # Retry once only if plenty of primary budget remains; avoid piling up blocked threads
+                    if attempt == 0 and (deadline - time.monotonic()) > (fallback_reserve + 4.5):
+                        await asyncio.sleep(0.35)
+                        continue
+                    primary_timed_out = True
+                    break
+                except Exception as exc:
+                    last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                    logger.warning("Web search (%s) attempt %d failed for '%s': %s", provider, attempt + 1, q, last_error)
+                    if attempt == 0:
+                        backoff = min(1.0, (0.35 * (2**attempt)) + random.uniform(0.05, 0.15))
+                        if (deadline - time.monotonic()) > (backoff + fallback_reserve + 2.0):
+                            await asyncio.sleep(backoff)
+                            continue
+                    break
 
-    # Zero-cost public API fallback when primary search returned no usable sources or timed out
-    if not collected and settings.search_fallback_enabled and executed_queries:
-        remaining = deadline - time.monotonic()
-        if remaining >= 2.0:
-            fb_timeout = min(4.5, max(2.0, remaining - 0.3))
-            try:
-                fb_hits = await _search_wikipedia_fallback(
-                    executed_queries[0], input_data.max_results_per_query, fb_timeout
-                )
-                _collect_hits(fb_hits)
-                if collected:
-                    provider_used = "wikipedia_fallback"
-                    last_error = None
-            except Exception as fb_exc:
-                fb_err = f"{type(fb_exc).__name__}: {str(fb_exc)[:140]}"
-                logger.warning("Web search Wikipedia fallback failed: %s", fb_err)
-                last_error = f"{last_error} | Fallback failed: {fb_err}" if last_error else fb_err
+            if len(collected) >= max_total:
+                break
+
+        # Fast zero-cost async JSON fallbacks when primary search returned no usable sources or timed out
+        if not collected and settings.search_fallback_enabled:
+            fb_queries = executed_queries or [sanitize_external_text(q, 200) for q in input_data.queries[:1] if q.strip()]
+            if fb_queries:
+                for q_fb in fb_queries:
+                    if q_fb not in executed_queries:
+                        executed_queries.append(q_fb)
+                remaining = deadline - time.monotonic()
+                fb_timeout = min(3.5, max(1.8, remaining + 1.0))
+                try:
+                    fb_hits = await _search_wikipedia_fallback(
+                        fb_queries[0], input_data.max_results_per_query, fb_timeout
+                    )
+                    _collect_hits(fb_hits)
+                    if collected:
+                        provider_used = "wikipedia_fallback"
+                        last_error = None
+                except Exception as fb_exc:
+                    fb_err = f"{type(fb_exc).__name__}: {str(fb_exc)[:140]}"
+                    logger.warning("Web search Wikipedia fallback failed: %s", fb_err)
+                    last_error = f"{last_error} | Wikipedia fallback failed: {fb_err}" if last_error else fb_err
+
+                if not collected:
+                    remaining2 = deadline - time.monotonic()
+                    if remaining2 >= 0.8:
+                        try:
+                            ddg_ia_hits = await _search_ddg_instant_fallback(
+                                fb_queries[0], input_data.max_results_per_query, min(3.0, max(1.5, remaining2 + 0.5))
+                            )
+                            _collect_hits(ddg_ia_hits)
+                            if collected:
+                                provider_used = "duckduckgo_instant_fallback"
+                                last_error = None
+                        except Exception as ia_exc:
+                            ia_err = f"{type(ia_exc).__name__}: {str(ia_exc)[:120]}"
+                            logger.warning("Web search DDG Instant fallback failed: %s", ia_err)
+                            last_error = f"{last_error} | DDG IA failed: {ia_err}" if last_error else ia_err
+
+    try:
+        await asyncio.wait_for(_run_pipeline(), timeout=overall_budget + 3.0)
+    except (TimeoutError, asyncio.TimeoutError):
+        last_error = last_error or f"Web search exceeded {overall_budget + 3.0:.0f}s outer safety budget."
+        logger.warning("Web search outer safety guard triggered cleanly before registry kill.")
 
     if not collected and last_error:
         return WebSearchOutput(

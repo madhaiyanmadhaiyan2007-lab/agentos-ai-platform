@@ -760,6 +760,9 @@ def _format_lang_badge(lang: str) -> str:
     return f"{label} CODE" if label else "CODE EXAMPLE"
 
 
+CONTENT_WIDTH = 7.3 * inch
+
+
 def _render_code_card(
     code_text: str,
     lang: str,
@@ -767,42 +770,57 @@ def _render_code_card(
     code_style: ParagraphStyle,
     hdr_style: ParagraphStyle,
 ) -> List[Any]:
-    """Render a fenced code block inside a high-contrast monospace card splitting cleanly across pages."""
-    lines = _wrap_code_lines(code_text, lang=lang, width=76)
+    """Render a fenced code block inside a high-contrast monospace card with smooth page breaks."""
+    lines = _wrap_code_lines(code_text, lang=lang, width=80)
     label = _format_lang_badge(lang)
     rows: List[List[Any]] = [[Paragraph(f"<b>{escape(label)}</b>", hdr_style)]]
-    chunk_size = 20
-    num_chunks = max(1, (len(lines) + chunk_size - 1) // chunk_size)
-    for chunk_idx, idx in enumerate(range(0, len(lines), chunk_size)):
+
+    if len(lines) <= 14:
+        rows.append([Preformatted("\n".join(lines), code_style)])
+        style_cmds: List[Any] = [
+            ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
+            ("BACKGROUND", (0, 1), (-1, -1), CODE_BG),
+            ("BOX", (0, 0), (-1, -1), 0.9, CODE_BORDER),
+            ("LINEBEFORE", (0, 1), (0, -1), 3.5, BRAND_PURPLE),
+            ("LEFTPADDING", (0, 0), (-1, -1), 12),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ("TOPPADDING", (0, 0), (-1, 0), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+            ("TOPPADDING", (0, 1), (-1, 1), 7),
+            ("BOTTOMPADDING", (0, 1), (-1, 1), 7),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("NOSPLIT", (0, 0), (-1, -1)),
+        ]
+        tbl = Table(rows, colWidths=[CONTENT_WIDTH], repeatRows=1)
+        tbl.setStyle(TableStyle(style_cmds))
+        return [Spacer(1, 3), tbl, Spacer(1, 6)]
+
+    # Split long code blocks into 6-line chunks so pages pack efficiently without giant blank gaps
+    chunk_size = 6
+    for idx in range(0, len(lines), chunk_size):
         chunk_text = "\n".join(lines[idx : idx + chunk_size])
         rows.append([Preformatted(chunk_text, code_style)])
 
-    style_cmds: List[Any] = [
+    style_cmds = [
         ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
         ("BACKGROUND", (0, 1), (-1, -1), CODE_BG),
         ("BOX", (0, 0), (-1, -1), 0.9, CODE_BORDER),
         ("LINEBEFORE", (0, 1), (0, -1), 3.5, BRAND_PURPLE),
         ("LEFTPADDING", (0, 0), (-1, -1), 12),
         ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, 0), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("TOPPADDING", (0, 0), (-1, 0), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+        ("TOPPADDING", (0, 1), (-1, 1), 7),
+        ("BOTTOMPADDING", (0, 1), (-1, -2), 0),
+        ("TOPPADDING", (0, 2), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, -1), (-1, -1), 7),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        # Keep the language header glued to at least the first chunk of code
+        ("NOSPLIT", (0, 0), (-1, 1)),
     ]
-    if num_chunks == 1:
-        style_cmds.extend([("TOPPADDING", (0, 1), (-1, 1), 10), ("BOTTOMPADDING", (0, 1), (-1, 1), 10)])
-    else:
-        style_cmds.extend(
-            [
-                ("TOPPADDING", (0, 1), (-1, 1), 10),
-                ("BOTTOMPADDING", (0, 1), (-1, -2), 1),
-                ("TOPPADDING", (0, 2), (-1, -1), 1),
-                ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-            ]
-        )
-
-    tbl = Table(rows, colWidths=[7.1 * inch], repeatRows=1)
+    tbl = Table(rows, colWidths=[CONTENT_WIDTH], repeatRows=1)
     tbl.setStyle(TableStyle(style_cmds))
-    return [Spacer(1, 5), tbl, Spacer(1, 9)]
+    return [Spacer(1, 3), tbl, Spacer(1, 6)]
 
 
 def _preprocess_prose_chunk(chunk: str) -> str:
@@ -833,18 +851,20 @@ def _render_section_flowables(
     body_style: ParagraphStyle,
     h2_style: ParagraphStyle,
     bullet_style: ParagraphStyle,
+    caption_style: ParagraphStyle,
     code_style: ParagraphStyle,
     code_hdr_style: ParagraphStyle,
 ) -> List[Any]:
-    """Parse prose, subheadings, lists, and fenced code blocks into ReportLab flowables."""
+    """Parse prose, subheadings, lists, captions, and fenced code blocks into ReportLab flowables."""
     flowables: List[Any] = []
 
-    def _emit_prose(chunk: str) -> None:
+    def _emit_prose(chunk: str, *, followed_by_code: bool = False) -> None:
+        items: List[Tuple[str, str]] = []
         buf: List[str] = []
 
         def _flush_buf() -> None:
             if buf:
-                flowables.append(Paragraph(_inline_rich_p(" ".join(buf)), body_style))
+                items.append(("para", " ".join(buf)))
                 buf.clear()
 
         normalized_chunk = _preprocess_prose_chunk(chunk)
@@ -856,23 +876,58 @@ def _render_section_flowables(
             hdr_match = re.match(r"^#{1,6}\s*(.+?)\s*#*$", line)
             if hdr_match and not line.startswith("#include"):
                 _flush_buf()
-                flowables.append(Paragraph(_inline_rich_p(hdr_match.group(1)), h2_style))
+                items.append(("h2", hdr_match.group(1)))
                 continue
             if line.startswith(("- ", "* ", "• ")):
                 _flush_buf()
-                flowables.append(Paragraph(f"&bull;&nbsp; {_inline_rich_p(line[2:].strip())}", bullet_style))
+                items.append(("bullet", line[2:].strip()))
                 continue
             num_match = re.match(r"^(\d+)[.)]\s+(.*)$", line)
             if num_match:
                 _flush_buf()
-                flowables.append(
-                    Paragraph(f"<b>{num_match.group(1)}.</b> {_inline_rich_p(num_match.group(2).strip())}", bullet_style)
-                )
+                items.append(("num", f"{num_match.group(1)}::{num_match.group(2).strip()}"))
                 continue
             buf.append(line)
         _flush_buf()
 
-    for block_kind, lang, body in _parse_markdown_blocks(content):
+        last_idx = len(items) - 1
+        for idx, (kind, payload) in enumerate(items):
+            is_last_before_code = followed_by_code and idx == last_idx
+            if kind == "h2":
+                flowables.append(Paragraph(_inline_rich_p(payload), h2_style))
+            elif kind == "bullet":
+                style_to_use = (
+                    ParagraphStyle("AgentOSBulletKeep", parent=bullet_style, keepWithNext=True)
+                    if is_last_before_code
+                    else bullet_style
+                )
+                flowables.append(Paragraph(f"&bull;&nbsp; {_inline_rich_p(payload)}", style_to_use))
+            elif kind == "num":
+                num_str, rest_str = payload.split("::", 1)
+                style_to_use = (
+                    ParagraphStyle("AgentOSNumKeep", parent=bullet_style, keepWithNext=True)
+                    if is_last_before_code
+                    else bullet_style
+                )
+                flowables.append(Paragraph(f"<b>{num_str}.</b> {_inline_rich_p(rest_str)}", style_to_use))
+            else:
+                # Attach short intro/caption lines tightly to the following code block so captions never orphan
+                is_bold_caption = bool(re.match(r"^\*\*[^*]+\*\*$", payload.strip()))
+                is_short_intro = len(payload) <= 130 and (payload.rstrip().endswith(":") or is_bold_caption)
+                if is_last_before_code and is_short_intro:
+                    flowables.append(Paragraph(_inline_rich_p(payload), caption_style))
+                elif is_last_before_code:
+                    flowables.append(
+                        Paragraph(
+                            _inline_rich_p(payload),
+                            ParagraphStyle("AgentOSBodyKeep", parent=body_style, keepWithNext=True),
+                        )
+                    )
+                else:
+                    flowables.append(Paragraph(_inline_rich_p(payload), body_style))
+
+    parsed_blocks = _parse_markdown_blocks(content)
+    for idx, (block_kind, lang, body) in enumerate(parsed_blocks):
         if block_kind == "code":
             flowables.extend(
                 _render_code_card(
@@ -883,7 +938,8 @@ def _render_section_flowables(
                 )
             )
         else:
-            _emit_prose(body)
+            next_is_code = (idx + 1 < len(parsed_blocks)) and (parsed_blocks[idx + 1][0] == "code")
+            _emit_prose(body, followed_by_code=next_is_code)
 
     return flowables or [Paragraph(_safe_p(content), body_style)]
 
@@ -899,20 +955,20 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         "AgentOSTitle",
         parent=styles["Title"],
         fontName="Helvetica-Bold",
-        fontSize=22,
-        leading=28,
+        fontSize=21,
+        leading=26,
         textColor=BRAND_NAVY,
-        spaceAfter=10,
+        spaceAfter=6,
     )
     h1_style = ParagraphStyle(
         "AgentOSH1",
         parent=styles["Heading1"],
         fontName="Helvetica-Bold",
-        fontSize=14,
-        leading=19,
+        fontSize=13.5,
+        leading=17.5,
         textColor=BRAND_PURPLE,
-        spaceBefore=12,
-        spaceAfter=6,
+        spaceBefore=9,
+        spaceAfter=4,
         keepWithNext=True,
     )
     body_style = ParagraphStyle(
@@ -920,9 +976,9 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         parent=styles["BodyText"],
         fontName="Helvetica",
         fontSize=10,
-        leading=14.5,
+        leading=14.2,
         textColor=TEXT_DARK,
-        spaceAfter=6,
+        spaceAfter=4.5,
     )
     h2_style = ParagraphStyle(
         "AgentOSH2",
@@ -931,15 +987,26 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         fontSize=11.5,
         leading=15,
         textColor=BRAND_NAVY,
-        spaceBefore=8,
-        spaceAfter=4,
+        spaceBefore=6,
+        spaceAfter=3,
+        keepWithNext=True,
+    )
+    caption_style = ParagraphStyle(
+        "AgentOSCaption",
+        parent=body_style,
+        fontName="Helvetica-Bold",
+        fontSize=9.8,
+        leading=13.5,
+        textColor=BRAND_NAVY,
+        spaceBefore=5,
+        spaceAfter=2,
         keepWithNext=True,
     )
     bullet_style = ParagraphStyle(
         "AgentOSBullet",
         parent=body_style,
         leftIndent=14,
-        spaceAfter=4,
+        spaceAfter=3,
     )
     code_style = ParagraphStyle(
         "AgentOSCode",
@@ -956,8 +1023,9 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         parent=styles["BodyText"],
         fontName="Helvetica",
         fontSize=8.5,
-        leading=12,
+        leading=11.5,
         textColor=TEXT_MUTED,
+        spaceAfter=2,
     )
     cell_style = ParagraphStyle(
         "AgentOSCell",
@@ -983,20 +1051,20 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
         # Top accent line
         canvas.setStrokeColor(BRAND_PURPLE)
         canvas.setLineWidth(2)
-        canvas.line(0.65 * inch, LETTER[1] - 0.55 * inch, LETTER[0] - 0.65 * inch, LETTER[1] - 0.55 * inch)
+        canvas.line(0.60 * inch, LETTER[1] - 0.52 * inch, LETTER[0] - 0.60 * inch, LETTER[1] - 0.52 * inch)
         canvas.setFont("Helvetica-Bold", 8.5)
         canvas.setFillColor(BRAND_PURPLE)
-        canvas.drawString(0.65 * inch, LETTER[1] - 0.48 * inch, "AgentOS · Autonomous Multi-Agent Report")
+        canvas.drawString(0.60 * inch, LETTER[1] - 0.45 * inch, "AgentOS · Autonomous Multi-Agent Report")
         canvas.setFont("Helvetica", 8)
         canvas.setFillColor(TEXT_MUTED)
-        canvas.drawRightString(LETTER[0] - 0.65 * inch, LETTER[1] - 0.48 * inch, f"Task {input_data.task_id}")
+        canvas.drawRightString(LETTER[0] - 0.60 * inch, LETTER[1] - 0.45 * inch, f"Task {input_data.task_id}")
 
         # Footer with page number
         canvas.setStrokeColor(BORDER_GRAY)
         canvas.setLineWidth(0.75)
-        canvas.line(0.65 * inch, 0.58 * inch, LETTER[0] - 0.65 * inch, 0.58 * inch)
-        canvas.drawString(0.65 * inch, 0.42 * inch, f"Generated {generated_str} · Status: {input_data.verification_status}")
-        canvas.drawRightString(LETTER[0] - 0.65 * inch, 0.42 * inch, f"Page {doc.page}")
+        canvas.line(0.60 * inch, 0.52 * inch, LETTER[0] - 0.60 * inch, 0.52 * inch)
+        canvas.drawString(0.60 * inch, 0.37 * inch, f"Generated {generated_str} · Status: {input_data.verification_status}")
+        canvas.drawRightString(LETTER[0] - 0.60 * inch, 0.37 * inch, f"Page {doc.page}")
         canvas.restoreState()
 
     story: List[Any] = []
@@ -1005,20 +1073,20 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
     if input_data.include_cover_page:
         banner_tbl = Table(
             [[Paragraph("<font color='#FFFFFF'><b>AgentOS INTELLIGENCE DELIVERABLE</b></font>", body_style)]],
-            colWidths=[7.1 * inch],
+            colWidths=[CONTENT_WIDTH],
         )
         banner_tbl.setStyle(
             TableStyle(
                 [
                     ("BACKGROUND", (0, 0), (-1, -1), BRAND_PURPLE),
                     ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                    ("TOPPADDING", (0, 0), (-1, -1), 10),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+                    ("TOPPADDING", (0, 0), (-1, -1), 8),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
                 ]
             )
         )
         story.append(banner_tbl)
-        story.append(Spacer(1, 16))
+        story.append(Spacer(1, 10))
 
     story.append(Paragraph(_safe_p(input_data.title), title_style))
     story.append(
@@ -1031,14 +1099,14 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
     )
     if input_data.model_name:
         story.append(Paragraph(f"<b>Engine:</b> {_safe_p(input_data.model_name)} + LangGraph", small_style))
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 6))
 
     meta_tbl = Table(
         [
             [Paragraph("<b>Task Objective</b>", cell_hdr_style)],
             [Paragraph(_safe_p(input_data.objective), cell_style)],
         ],
-        colWidths=[7.1 * inch],
+        colWidths=[CONTENT_WIDTH],
     )
     meta_tbl.setStyle(
         TableStyle(
@@ -1046,18 +1114,18 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
                 ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
                 ("BACKGROUND", (0, 1), (-1, 1), SURFACE_LIGHT),
                 ("BOX", (0, 0), (-1, -1), 0.75, BORDER_GRAY),
-                ("PADDING", (0, 0), (-1, -1), 8),
+                ("PADDING", (0, 0), (-1, -1), 7),
             ]
         )
     )
     story.append(meta_tbl)
-    story.append(Spacer(1, 12))
+    story.append(Spacer(1, 8))
 
     # Executive Summary
     story.append(Paragraph("Executive Summary", h1_style))
     story.append(Paragraph(_inline_rich_p(input_data.summary), body_style))
 
-    # Structured Narrative Sections (with subheadings, lists, and fenced code cards)
+    # Structured Narrative Sections (with subheadings, lists, captions, and fenced code cards)
     for sec in input_data.sections:
         heading = sec.get("heading") or "Findings"
         content = sec.get("content") or ""
@@ -1068,6 +1136,7 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
                 body_style=body_style,
                 h2_style=h2_style,
                 bullet_style=bullet_style,
+                caption_style=caption_style,
                 code_style=code_style,
                 code_hdr_style=cell_hdr_style,
             )
@@ -1210,11 +1279,15 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
             else:
                 story.append(KeepTogether([chart_title, chart_img, chart_spacer]))
 
-    # Recommendations
+    # Recommendations (prevent orphaned heading or isolated last item)
     if input_data.recommendations:
-        story.append(Paragraph("Actionable Recommendations", h1_style))
-        for idx, rec in enumerate(input_data.recommendations, 1):
-            story.append(Paragraph(f"{idx}. {_safe_p(rec)}", body_style))
+        rec_items = [Paragraph(f"{idx}. {_inline_rich_p(rec)}", body_style) for idx, rec in enumerate(input_data.recommendations, 1)]
+        rec_heading = Paragraph("Actionable Recommendations", h1_style)
+        if len(rec_items) <= 4:
+            story.append(KeepTogether([rec_heading, *rec_items]))
+        else:
+            story.append(KeepTogether([rec_heading, rec_items[0]]))
+            story.extend(rec_items[1:])
 
     # Source Citations
     if input_data.sources:
@@ -1237,7 +1310,7 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
                     Paragraph(_safe_p(src.get("url")), cell_style),
                 ]
             )
-        st = Table(src_rows, colWidths=[0.4 * inch, 3.7 * inch, 3.0 * inch])
+        st = Table(src_rows, colWidths=[0.4 * inch, 3.8 * inch, 3.1 * inch], repeatRows=1)
         st.setStyle(
             TableStyle(
                 [
@@ -1250,21 +1323,24 @@ def _build_pdf_sync(input_data: PDFReportInput) -> PDFReportOutput:
             )
         )
         story.append(st)
-        story.append(Spacer(1, 10))
+        story.append(Spacer(1, 8))
 
-    # Verification Status & Limitations
-    story.append(Paragraph("Verification Status & Limitations", h1_style))
-    story.append(Paragraph(f"<b>Status:</b> {_safe_p(input_data.verification_status)}", body_style))
+    # Verification Status & Limitations (KeepTogether prevents single-line trailing orphan page)
+    ver_flowables: List[Any] = [
+        Paragraph("Verification Status & Limitations", h1_style),
+        Paragraph(f"<b>Status:</b> {_safe_p(input_data.verification_status)}", body_style),
+    ]
     for note in input_data.verification_notes:
-        story.append(Paragraph(f"• {_safe_p(note)}", small_style))
+        ver_flowables.append(Paragraph(f"• {_safe_p(note)}", small_style))
+    story.append(KeepTogether(ver_flowables))
 
     doc = SimpleDocTemplate(
         str(target_path),
         pagesize=LETTER,
-        leftMargin=0.65 * inch,
-        rightMargin=0.65 * inch,
-        topMargin=0.75 * inch,
-        bottomMargin=0.75 * inch,
+        leftMargin=0.60 * inch,
+        rightMargin=0.60 * inch,
+        topMargin=0.65 * inch,
+        bottomMargin=0.65 * inch,
         title=input_data.title,
         author="AgentOS",
     )

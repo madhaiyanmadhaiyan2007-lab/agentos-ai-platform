@@ -805,3 +805,116 @@ def test_flattened_production_code_inline_headings_and_merged_bullets_repro(
         assert _format_python_code(py_inline_suite) == "def f(n):\n    total = n + 1\n    return total"
     finally:
         get_settings.cache_clear()
+
+
+
+def test_web_search_ddg_instant_fallback_and_bounded_timeout_safety(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When primary DDGS and Wikipedia return empty/fail, DDG Instant Answer JSON fallback works without 25s timeout."""
+    from tools.web_search import SearchSource, WebSearchInput, run_web_search
+
+    def slow_timeout_ddg(q: str, n: int):
+        raise TimeoutError("blocked on cloud egress")
+
+    async def empty_wiki(q: str, n: int, timeout: float):
+        return []
+
+    async def fake_ddg_ia(q: str, n: int, timeout: float):
+        return [
+            SearchSource(
+                title="Java LinkedList — Reference",
+                url="https://docs.oracle.com/javase/8/docs/api/java/util/LinkedList.html",
+                snippet="Doubly-linked list implementation of the List and Deque interfaces.",
+                provider="duckduckgo_instant_fallback",
+                domain="docs.oracle.com",
+            )
+        ]
+
+    monkeypatch.setenv("SEARCH_PROVIDER", "duckduckgo")
+    monkeypatch.setenv("SEARCH_FALLBACK_ENABLED", "true")
+    get_settings.cache_clear()
+    monkeypatch.setattr("tools.web_search._search_duckduckgo_sync", slow_timeout_ddg)
+    monkeypatch.setattr("tools.web_search._search_wikipedia_fallback", empty_wiki)
+    monkeypatch.setattr("tools.web_search._search_ddg_instant_fallback", fake_ddg_ia)
+
+    try:
+        t0 = time.perf_counter()
+        out = asyncio.run(run_web_search(WebSearchInput(queries=["Java LinkedList", "Java Deque"])))
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 5.0
+        assert out.ok is True
+        assert out.provider_used == "duckduckgo_instant_fallback"
+        assert len(out.sources) == 1
+        assert "docs.oracle.com" in out.sources[0].url
+    finally:
+        get_settings.cache_clear()
+
+
+def test_pdf_pagination_keeps_captions_and_verification_notes_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure verification status & limitations never leave a single orphaned bullet alone on the last page."""
+    out_dir = tmp_path / "pdf_pagination"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OUTPUT_DIR", out_dir.as_posix())
+    get_settings.cache_clear()
+
+    long_java = "\n".join(
+        [
+            "import java.util.LinkedList;",
+            "public class LinkedListComprehensive {",
+            *[f"    public void step{i}() {{ System.out.println({i}); }}" for i in range(48)],
+            "}",
+        ]
+    )
+    sections = [
+        {
+            "heading": "1. Core Concepts & Operations",
+            "content": (
+                "### Architecture Overview\n"
+                "- **Node Structure**: Stores value, `prev`, and `next` pointers.\n"
+                "- **Deque Behavior**: Supports FIFO queues and LIFO stacks.\n\n"
+                "**Runnable LinkedList Implementation:**\n"
+                f"```java\n{long_java}\n```"
+            ),
+        },
+        {
+            "heading": "2. Complexity Comparison",
+            "content": (
+                "- **Head/Tail Insert**: O(1) constant time.\n"
+                "- **Index Lookup**: O(n) sequential traversal.\n"
+                "- **Memory Overhead**: Higher than ArrayList due to wrapper nodes."
+            ),
+        },
+    ]
+
+    try:
+        out = asyncio.run(
+            run_pdf_report_generator(
+                PDFReportInput(
+                    task_id="AGT-PAGE-OPT",
+                    title="Java LinkedList Comprehensive Architectural Report",
+                    objective="Verify efficient pagination, attached code captions, and zero single-line orphan pages",
+                    category="Research",
+                    summary="Validating KeepTogether blocks, 6-line code chunking, and caption attachment.",
+                    sections=sections,
+                    recommendations=[
+                        "Prefer LinkedList for frequent head/tail insertions and removals.",
+                        "Prefer ArrayList for cache-friendly random index access.",
+                    ],
+                    verification_status="Verified (82/100)",
+                    verification_notes=[
+                        "External web search unavailable or partial; relies on validated model knowledge."
+                    ],
+                )
+            )
+        )
+        assert out.ok is True
+        pdf_path = out_dir / out.file_name
+        reader = PdfReader(str(pdf_path))
+        assert len(reader.pages) >= 2
+        # Confirm the final page is never just a lone limitation sentence without its Verification heading
+        last_page_text = reader.pages[-1].extract_text() or ""
+        if "External web search unavailable" in last_page_text:
+            assert "Verification Status & Limitations" in last_page_text
+    finally:
+        get_settings.cache_clear()
